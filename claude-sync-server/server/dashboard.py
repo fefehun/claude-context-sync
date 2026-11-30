@@ -165,15 +165,28 @@ async def delete_user_form(request: Request, username: str):
 # ---------------------------------------------------------------------------
 
 @router.get("/sessions", response_class=HTMLResponse)
-def sessions_page(request: Request):
-    user, redirect = _require_admin(request)
+def sessions_page(request: Request, user: Optional[str] = None, device: Optional[str] = None):
+    admin, redirect = _require_admin(request)
     if redirect:
         return redirect
 
-    bundles = storage.list_all_bundles()
+    all_bundles = storage.list_all_bundles()
+    users = sorted({b["username"] for b in all_bundles})
+    devices = sorted({b["device"] for b in all_bundles if b.get("device")})
+
+    bundles = [
+        b for b in all_bundles
+        if (not user or b["username"] == user) and (not device or b.get("device") == device)
+    ]
+    # Group by user, newest first within each user
+    bundles.sort(key=lambda b: b["modified"], reverse=True)
+    bundles.sort(key=lambda b: b["username"])
+
     return templates.TemplateResponse(
         "sessions.html",
-        {"request": request, "bundles": bundles, "active": "sessions"},
+        {"request": request, "bundles": bundles, "active": "sessions",
+         "users": users, "devices": devices,
+         "selected_user": user or "", "selected_device": device or ""},
     )
 
 

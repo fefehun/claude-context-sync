@@ -3,6 +3,27 @@
 {% block content %}
 <h1>All Sessions</h1>
 
+<form method="GET" action="/admin/sessions" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:16px;">
+  <label>User
+    <select name="user" onchange="this.form.submit()">
+      <option value="">All users</option>
+      {% for u in users %}
+      <option value="{{ u }}" {% if u == selected_user %}selected{% endif %}>{{ u }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Device
+    <select name="device" onchange="this.form.submit()">
+      <option value="">All devices</option>
+      {% for d in devices %}
+      <option value="{{ d }}" {% if d == selected_device %}selected{% endif %}>{{ d }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <noscript><button type="submit" class="btn btn-green">Filter</button></noscript>
+  {% if selected_user or selected_device %}<a href="/admin/sessions">Clear filter</a>{% endif %}
+</form>
+
 <div class="table-wrap">
   <div class="table-header">
     <h2 style="margin:0;">Bundles ({{ bundles | length }})</h2>
@@ -12,9 +33,10 @@
     <thead>
       <tr>
         <th>User</th>
+        <th>Device</th>
+        <th>Session</th>
         <th>Project</th>
-        <th>Session Prefix</th>
-        <th>Filename</th>
+        <th>Session ID</th>
         <th>Size</th>
         <th>Modified</th>
       </tr>
@@ -23,11 +45,12 @@
       {% for b in bundles %}
       <tr>
         <td class="mono">{{ b.username }}</td>
-        <td>{{ b.project }}</td>
-        <td><span class="mono">{{ b.session_prefix }}</span></td>
-        <td style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="{{ b.filename }}">
-          <span class="mono">{{ b.filename }}</span>
+        <td>{{ b.device or "—" }}</td>
+        <td style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="{{ b.session_name }}">
+          {{ b.session_name or "—" }}
         </td>
+        <td>{{ b.project }}</td>
+        <td title="{{ b.filename }}"><span class="mono">{{ b.session_prefix }}</span></td>
         <td>{{ "%.1f" | format(b.size / 1024) }} KB</td>
         <td>{{ b.modified[:19] | replace("T", " ") }}</td>
       </tr>

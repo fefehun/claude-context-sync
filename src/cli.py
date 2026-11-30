@@ -118,6 +118,17 @@ def _group_bundles(bundles: list, labels: dict) -> list:
     return result
 
 
+def _format_server_bundle(b: dict) -> str:
+    """One-line description of a server bundle, incl. device and session name when known."""
+    device = b.get("device") or "-"
+    name = b.get("session_name") or ""
+    modified = (b.get("modified") or "")[:16].replace("T", " ")
+    line = f"{b['session_prefix']}  {modified}  [{device}]  {b['project']}"
+    if name:
+        line += f"  |  {name}"
+    return line
+
+
 def _parse_picker_choice(raw: str, groups: list):
     """
     Parse interactive picker input.
@@ -916,8 +927,9 @@ def sync_pull(session_id_prefix, repo, force, project_path, latest, auto, verbos
                     click.echo("[ERROR] No bundles found on server.", err=True)
                     raise click.Abort()
                 click.echo(f"Available sessions on server:\n")
+                bundles.sort(key=lambda b: b.get("modified", ""), reverse=True)
                 for i, b in enumerate(bundles, 1):
-                    click.echo(f"  [{i}] {b['session_prefix']}  {b['project']}  {b['filename']}")
+                    click.echo(f"  [{i}] {_format_server_bundle(b)}")
                 raw = click.prompt("Choose session [number]")
                 try:
                     chosen = bundles[int(raw) - 1]
@@ -1165,8 +1177,10 @@ def sync_list(repo):
                 return
             click.echo(f"Fetching bundle list from server: {server_url}\n")
             click.echo(f"Found {len(bundles)} bundle(s):\n")
+            bundles.sort(key=lambda b: b.get("modified", ""), reverse=True)
             for b in bundles:
-                click.echo(f"  {b['session_prefix']}  {b['project']}  {b['filename']}  ({b['size']} bytes)")
+                click.echo(f"  {_format_server_bundle(b)}")
+                click.echo(f"      {b['filename']}  ({b['size']} bytes)")
             return
         except Exception as e:
             click.echo(f"  [WARN] Server list failed ({e}), falling back to git...", err=True)
