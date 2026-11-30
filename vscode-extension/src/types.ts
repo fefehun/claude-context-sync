@@ -15,6 +15,7 @@ export interface BundleVersion {
   timestamp: string; // "2026-03-07 09:15"
   filename: string;
   isLatest: boolean;
+  device?: string;      // device the version was pushed from (metadata, may be empty)
 }
 
 export interface BundleGroup {
@@ -23,6 +24,9 @@ export interface BundleGroup {
   projectFolder: string;
   firstPrompt: string;
   versions: BundleVersion[];
+  sessionName?: string; // readable session name (metadata, may be empty)
+  device?: string;      // device of the latest version (metadata, may be empty)
+  username?: string;    // owner on the central server (server mode only)
 }
 
 export interface DeviceEntry {

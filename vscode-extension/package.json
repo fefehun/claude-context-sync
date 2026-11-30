@@ -33,7 +33,7 @@
         "claudeContextSync.deviceName": {
           "type": "string",
           "default": "",
-          "description": "This device's identifier in claude-sync (e.g. desktop, laptop).",
+          "description": "This device's name (e.g. desktop, laptop). Sent with pushed sessions so other machines and the server dashboard show where a session came from. Empty = configured claude-sync device or the hostname.",
           "scope": "machine"
         },
         "claudeContextSync.encryptionEnabled": {

@@ -120,8 +120,8 @@ export function registerPullCommand(
             for (const v of g.versions) {
               items.push({
                 label: `$(history) ${g.sessionPrefix}  [${v.letter}]  ${v.timestamp}${v.isLatest ? '  ← latest' : ''}`,
-                description: g.projectFolder,
-                detail: g.firstPrompt?.slice(0, 80),
+                description: v.device ? `${g.projectFolder} · ${v.device}` : g.projectFolder,
+                detail: (g.sessionName || g.firstPrompt)?.slice(0, 80),
                 prefix: g.sessionPrefix,
                 projectFolder: g.projectFolder
               });

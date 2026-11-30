@@ -71,16 +71,26 @@ export class RemoteSessionNode extends vscode.TreeItem {
   readonly group: BundleGroup;
 
   constructor(group: BundleGroup) {
-    const label = group.firstPrompt
-      ? `${group.sessionPrefix} — ${group.firstPrompt.slice(0, 50)}${group.firstPrompt.length > 50 ? '…' : ''}`
+    // Prefer the readable session name (metadata); fall back to the first prompt
+    const name = group.sessionName || group.firstPrompt;
+    const label = name
+      ? `${group.sessionPrefix} — ${name.slice(0, 50)}${name.length > 50 ? '…' : ''}`
       : group.sessionPrefix;
     const state = group.versions.length > 1
       ? vscode.TreeItemCollapsibleState.Collapsed
       : vscode.TreeItemCollapsibleState.None;
     super(label, state);
     this.group = group;
-    this.description = group.versions[0]?.timestamp ?? '';
-    this.tooltip = `${group.sessionPrefix} — ${group.projectFolder}\n${group.firstPrompt}`;
+    const when = group.versions[0]?.timestamp ?? '';
+    this.description = group.device ? `${group.device} · ${when}` : when;
+    const lines = [
+      `${group.sessionPrefix} — ${group.projectFolder}`,
+      name ? `Session: ${name}` : '',
+      group.device ? `Device: ${group.device}` : '',
+      group.username ? `User: ${group.username}` : '',
+      `${group.versions.length} version${group.versions.length !== 1 ? 's' : ''}, latest ${when}`
+    ];
+    this.tooltip = lines.filter(Boolean).join('\n');
     this.iconPath = new vscode.ThemeIcon('cloud');
     this.contextValue = 'remoteSession';
   }
@@ -95,8 +105,8 @@ export class RemoteVersionNode extends vscode.TreeItem {
     super(label, vscode.TreeItemCollapsibleState.None);
     this.version = version;
     this.sessionPrefix = sessionPrefix;
-    this.description = version.filename;
-    this.tooltip = version.filename;
+    this.description = version.device ? `${version.device} · ${version.filename}` : version.filename;
+    this.tooltip = version.device ? `${version.filename}\nDevice: ${version.device}` : version.filename;
     this.iconPath = new vscode.ThemeIcon('history');
     this.contextValue = 'remoteVersion';
   }

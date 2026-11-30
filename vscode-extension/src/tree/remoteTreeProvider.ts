@@ -1,6 +1,8 @@
 import * as vscode from 'vscode';
 import { CliRunner } from '../cli/cliRunner';
 import { readLocalBundles, groupBundles } from '../cli/bundleReader';
+import { fetchServerBundles, groupServerBundles } from '../cli/serverClient';
+import { getServerUrl, getServerToken } from '../config/settings';
 import { BundleGroup } from '../types';
 import { RemoteProjectNode, RemoteSessionNode, RemoteVersionNode, TreeNode } from './treeNodes';
 
@@ -18,8 +20,15 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     return this.groups;
   }
 
-  /** Load bundles from local filesystem only (no git pull). Called on activation. */
+  /**
+   * Load bundles from local filesystem only (no git pull). Called on activation.
+   * In server mode there is no local copy, so this lists from the server instead.
+   */
   loadLocal(): void {
+    if (getServerUrl()) {
+      this.refresh();
+      return;
+    }
     try {
       const bundles = readLocalBundles();
       this.groups = groupBundles(bundles);
@@ -40,6 +49,12 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   }
 
   private async loadRemote(): Promise<void> {
+    const serverUrl = getServerUrl();
+    if (serverUrl) {
+      await this.loadFromServer(serverUrl);
+      return;
+    }
+
     const syncDir = require('path').join(require('os').homedir(), '.claude-sync-git');
     const fs = require('fs') as typeof import('fs');
 
@@ -59,6 +74,22 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       );
     }
 
+    this.loading = false;
+    this.loaded = true;
+    this._onDidChangeTreeData.fire();
+  }
+
+  /** Server mode: list bundles straight from the central server API. */
+  private async loadFromServer(serverUrl: string): Promise<void> {
+    try {
+      const bundles = await fetchServerBundles(serverUrl, getServerToken());
+      this.groups = groupServerBundles(bundles);
+    } catch (err) {
+      this.groups = [];
+      vscode.window.showErrorMessage(
+        `Claude Sync: Could not list bundles from server ${serverUrl}. ${err instanceof Error ? err.message : err}`
+      );
+    }
     this.loading = false;
     this.loaded = true;
     this._onDidChangeTreeData.fire();

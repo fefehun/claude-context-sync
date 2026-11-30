@@ -1,7 +1,7 @@
 import * as cp from 'child_process';
 import * as vscode from 'vscode';
 import { CliResult } from '../types';
-import { getDefaultRepo, getServerUrl } from '../config/settings';
+import { getDefaultRepo, getDeviceName, getServerUrl } from '../config/settings';
 
 export class CliRunner {
   constructor(
@@ -26,6 +26,12 @@ export class CliRunner {
     return [args[0], '--repo', repo, ...args.slice(1)];
   }
 
+  /** Pass the configured device name to the CLI (used as device metadata on push). */
+  private buildEnv(): NodeJS.ProcessEnv {
+    const device = getDeviceName().trim();
+    return device ? { ...process.env, CLAUDE_SYNC_DEVICE: device } : process.env;
+  }
+
   async run(
     args: string[],
     options?: {
@@ -48,7 +54,7 @@ export class CliRunner {
         cwd: options?.cwd,
         shell: false,
         windowsHide: true,
-        env: process.env
+        env: this.buildEnv()
       });
 
       const timer = setTimeout(() => {
