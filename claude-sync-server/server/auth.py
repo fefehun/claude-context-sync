@@ -48,8 +48,12 @@ def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def generate_token(username: str, is_admin: bool = False) -> str:
-    """Create a new user and return their raw token. Call once per user."""
+def generate_token(username: str, is_admin: bool = False, token: Optional[str] = None) -> str:
+    """Create a new user and return their raw token. Call once per user.
+
+    If token is given it is used as the user's token (e.g. a pre-generated admin
+    token from the environment); otherwise a random one is generated.
+    """
     if not USERNAME_RE.match(username or ""):
         raise ValueError(
             "Invalid username: use 1-64 characters from A-Z, a-z, 0-9, '.', '_', '-' "
@@ -58,7 +62,9 @@ def generate_token(username: str, is_admin: bool = False) -> str:
     users = _load_users()
     if username in users:
         raise ValueError(f"User '{username}' already exists")
-    token = secrets.token_urlsafe(32)
+    if token is not None and len(token) < 24:
+        raise ValueError("Token must be at least 24 characters long")
+    token = token or secrets.token_urlsafe(32)
     users[username] = {
         "token_hash": _hash_token(token),
         "is_admin": is_admin,
@@ -66,6 +72,30 @@ def generate_token(username: str, is_admin: bool = False) -> str:
     }
     _save_users(users)
     return token
+
+
+def bootstrap_admin() -> Optional[str]:
+    """
+    Create the first admin user from the environment if the user store is empty.
+
+    SYNC_ADMIN_USER   name of the admin to create (required to enable bootstrap)
+    SYNC_ADMIN_TOKEN  optional pre-set token (>= 24 chars); if omitted a random
+                      token is generated and printed once to the server log
+
+    Does nothing when users already exist, so it is safe to leave the variables
+    set across restarts. Returns a message describing what happened, or None.
+    """
+    admin_user = os.environ.get("SYNC_ADMIN_USER", "").strip()
+    if not admin_user or _load_users():
+        return None
+    preset = os.environ.get("SYNC_ADMIN_TOKEN", "").strip() or None
+    token = generate_token(admin_user, is_admin=True, token=preset)
+    if preset:
+        return f"Created admin user '{admin_user}' with the token from SYNC_ADMIN_TOKEN."
+    return (
+        f"Created admin user '{admin_user}'. Admin token (shown only once, store it safely):\n"
+        f"    {token}"
+    )
 
 
 def delete_user(username: str):

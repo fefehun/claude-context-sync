@@ -7,6 +7,10 @@ services:
       - sync-data:/data
     environment:
       - SYNC_DATA_DIR=/data
+      # First-admin bootstrap: only used when no users exist yet (safe to keep set).
+      # Without SYNC_ADMIN_TOKEN a random token is printed once: docker compose logs sync-server
+      - SYNC_ADMIN_USER=${SYNC_ADMIN_USER:-}
+      - SYNC_ADMIN_TOKEN=${SYNC_ADMIN_TOKEN:-}
       # Optional: set to enable git backup of all bundles
       # - SYNC_GIT_BACKUP_REPO=git@github.com:sua-org/backup-repo.git
     restart: unless-stopped

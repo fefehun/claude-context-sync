@@ -27,12 +27,24 @@ Endpoints:
 
 from fastapi import FastAPI, Depends, UploadFile, File, Form, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
+from contextlib import asynccontextmanager
 from typing import Optional
 import os
 
 from . import auth, storage, git_backup, sharing, dashboard
 
-app = FastAPI(title="Claude Sync Server", version="1.0.0")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    try:
+        msg = auth.bootstrap_admin()
+    except ValueError as e:
+        msg = f"Admin bootstrap failed: {e}"
+    if msg:
+        print(f"[bootstrap] {msg}", flush=True)
+    yield
+
+
+app = FastAPI(title="Claude Sync Server", version="1.0.0", lifespan=lifespan)
 
 # Mount admin web dashboard
 app.include_router(dashboard.router, prefix="/admin")
