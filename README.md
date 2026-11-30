@@ -27,6 +27,7 @@
 - **Local bundle backup** — every push/pull saves a copy in `~/.claude-sync-git/backups/` for local rollback
 - **File watcher daemon** — auto-push on session change (`watch --daemon`)
 - **Session sharing** — share sessions with other users on the same server (`share` / `inbox`)
+- **Device and session names** — every push records which device it came from and a readable session name (your `/rename` title, Claude's auto title, or the first prompt); shown in `sync-list`, the pull picker, the VSCode extension and the server dashboard, in both Git and server mode
 
 > **Platform support:** Fully tested on Windows. Linux and macOS binaries available via the VSCode extension (bundled) and GitHub Actions releases.
 
@@ -45,12 +46,12 @@ The extension includes the CLI bundled inside — no Python or pip installation 
 ### What the extension provides
 
 - **Local Sessions panel** — browse all your Claude Code sessions grouped by project
-- **Remote Bundles panel** — see all sessions stored in your Git repo or central server
+- **Remote Bundles panel** — see all sessions stored in your Git repo or central server, with the source device and session name
 - **Push / Pull buttons** — sync sessions with one click directly from the sidebar
 - **Backup history** — view and restore previous backups of any session by date
 - **Auto Sync toggle** — start/stop the file watcher daemon from the sidebar
 - **Status bar** — shows "Auto Sync: ON / OFF" (clickable)
-- **Settings UI** — configure everything without touching the terminal, including `serverUrl` and `serverToken`
+- **Settings UI** — configure everything without touching the terminal, including `serverUrl`, `serverToken` and `deviceName` (the name sent with your pushes; empty = hostname)
 
 ### Quick start with the extension
 
@@ -300,6 +301,97 @@ claude-sync export 097f3474-8974-4405-98c0-b70d4bf920d5 \
 # PC 2 — import the received file
 claude-sync import my-session.bundle.gz
 ```
+
+---
+
+## Central Server (self-hosted)
+
+Instead of (or in addition to) a Git repository, all your machines can push and pull sessions through a small self-hosted HTTP server (`claude-sync-server/`, FastAPI + Docker). Each user has a token; the admin dashboard shows every session with its user, device and session name.
+
+It does not matter whether the server is reached over a LAN, a VPN (e.g. Tailscale) or a public domain — clients only need its URL. If it is reachable from the internet, put it behind an HTTPS reverse proxy (e.g. Caddy or nginx), because tokens are sent with every request.
+
+### Admin guide
+
+#### 1. Start the server
+
+```bash
+cd claude-sync-server
+docker compose up -d --build
+curl http://localhost:8000/health        # {"status":"ok"}
+```
+
+Settings are read from the environment or from a `.env` file next to `docker-compose.yml` (or pass `--env-file`):
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `SYNC_BIND` | `0.0.0.0` | Host address the port is bound to (`127.0.0.1` behind a reverse proxy, or a LAN IP) |
+| `SYNC_PORT` | `8000` | Host port |
+| `SYNC_ADMIN_USER` | — | Name of the first admin, created on startup only while no users exist |
+| `SYNC_ADMIN_TOKEN` | — | Optional preset admin token (≥ 24 chars); if empty, a random one is printed once to the log |
+| `SYNC_GIT_BACKUP_REPO` | — | Optional Git repo; every uploaded bundle (and its metadata) is committed and pushed to `main` |
+| `SYNC_MEM_LIMIT` / `SYNC_CPUS` | `512m` / `1.0` | Container resource limits |
+
+All data (users, bundles, shares) lives in the `sync-data` Docker volume — back it up regularly.
+
+#### 2. Create the first admin
+
+Either set `SYNC_ADMIN_USER` before the first start and read the token from the log:
+
+```bash
+SYNC_ADMIN_USER=admin docker compose up -d
+docker compose logs sync-server | grep -A1 bootstrap
+```
+
+or create it inside the running container:
+
+```bash
+docker compose exec sync-server python -m server.manage create-user admin --admin
+```
+
+Tokens are stored only as SHA-256 hashes and are **shown exactly once** — store them safely.
+
+#### 3. Manage users
+
+- **Web dashboard:** `http://<server>:<port>/admin/` — log in with an admin token. Pages: Dashboard (storage stats), Users (create/delete; a new token is shown once), Sessions (all bundles with user, device, session name; filter by user or device), Shares (revoke).
+- **Inside the container:**
+  ```bash
+  docker compose exec sync-server python -m server.manage create-user alice
+  docker compose exec sync-server python -m server.manage list-users
+  docker compose exec sync-server python -m server.manage delete-user alice
+  ```
+- **From a client with an admin token:** `claude-sync token --create-user alice`
+
+Usernames may contain `A-Z a-z 0-9 . _ -` (max 64 chars). There is no token rotation yet: to replace a token, delete the user and create it again (their bundles stay on disk). Deleting a user does not delete their bundles.
+
+**Organizing machines:** give one user (token) to all of *your* machines so they see each other's sessions; the device name tells them apart. Separate users only see their own sessions (use `share` / `inbox` between users).
+
+#### 4. Upgrade
+
+```bash
+git pull
+docker compose up -d --build     # the sync-data volume is kept
+```
+
+### Client setup
+
+On every machine (CLI):
+
+```bash
+claude-sync server-url http://<server>:<port>
+claude-sync token --save <TOKEN>
+claude-sync config --device-id laptop --projects-path "D:/Projects" --set-current   # optional: device name + path mapping
+claude-sync sync-list                      # verify
+```
+
+The device name sent with each push is, in order: the `CLAUDE_SYNC_DEVICE` environment variable, the device configured with `config --set-current`, or the hostname.
+
+Automatic sync: `claude-sync hooks-install` (push on SessionEnd, pull on SessionStart) or `claude-sync watch --daemon` (push on every change).
+
+VSCode extension: set `claudeContextSync.serverUrl`, `claudeContextSync.serverToken` and optionally `claudeContextSync.deviceName`. The Remote panel then lists sessions directly from the server.
+
+### Compatibility
+
+Device and session name are optional metadata stored next to each bundle (`<bundle>.meta.json`, on the server and in the Git repo). The bundle format is unchanged: older clients keep working against a new server or a repo that contains metadata files (they simply don't show the names), and new clients work against older servers.
 
 ---
 
@@ -596,21 +688,22 @@ claude-sync sync-list
 claude-sync sync-list --repo git@github.com:user/another-repo.git
 ```
 
-Output:
+Output (Git mode) — device in brackets, then the session name:
 ```
-Found 3 bundle(s):
+Found 3 bundle(s) in 2 session(s):
 
-  097f3474-8974-4405-98c0-b70d4bf920d5.bundle.gz
-    sync: session 097f3474 | my-app | Fix the authentication bug in login
-    sync-pull ID: 097f3474
+[1] 097f3474 — my-app  [laptop]  |  Login bug fix
+    [a] 2026-03-20 18:43  [laptop]  097f3474-..._20260320-184320.bundle.gz  <- latest
+    [b] 2026-03-19 09:15  [desktop]  097f3474-..._20260319-091500.bundle.gz
 
-  bedcc029-db4a-4474-a179-10ff88888ef0.bundle.gz
-    sync: session bedcc029 | api-server | Implement dashboard main page
-    sync-pull ID: bedcc029
+[2] bedcc029 — api-server  |  Implement dashboard main page
+    [a] 2026-03-18 10:02  bedcc029-..._20260318-100200.bundle.gz  <- latest
 
-To import a bundle:
-  claude-sync sync-pull <sync-pull ID>
+To import a session:
+  claude-sync sync-pull <session-prefix>
 ```
+
+In server mode each line shows `prefix  date  [device]  project  |  session name`. Bundles pushed by older clients have no device / session name (Git mode falls back to the commit label).
 
 ---
 
@@ -964,6 +1057,14 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 - [x] VSCode extension: restarts watcher daemon on activation when `autoSync` was ON
 - [x] Docker support for the central server (Dockerfile + docker-compose.yml)
 - [x] Admin web dashboard at `/admin/` with session management and sharing overview
+
+### Unreleased
+- [x] Device name and readable session name recorded on every push (Git and server mode), shown in `sync-list`, pull pickers, the VSCode extension and the admin dashboard (filter by user / device)
+- [x] VSCode extension: Remote panel works in server mode (lists directly from the server)
+- [x] Server: first-admin bootstrap (`SYNC_ADMIN_USER` / `SYNC_ADMIN_TOKEN`) and `python -m server.manage`
+- [x] Server security fix: client-supplied project / file / user names can no longer escape the data directory
+- [x] Server: Git backup now actually pushes; Docker image has git/ssh and a healthcheck; configurable bind address, port and resource limits
+- [x] Fix: `sync-list`, the Git pull picker and `sync-pull --all` crashed when the repo contained bundles
 
 ---
 
