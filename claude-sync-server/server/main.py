@@ -25,7 +25,7 @@ Endpoints:
   GET    /health                           → liveness check
 """
 
-from fastapi import FastAPI, Depends, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, Depends, UploadFile, File, Form, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from typing import Optional
 import os
@@ -36,6 +36,12 @@ app = FastAPI(title="Claude Sync Server", version="1.0.0")
 
 # Mount admin web dashboard
 app.include_router(dashboard.router, prefix="/admin")
+
+
+@app.exception_handler(storage.InvalidPathComponent)
+async def invalid_path_handler(request: Request, exc: storage.InvalidPathComponent):
+    """Reject unsafe client-supplied names (path traversal attempts) with 400."""
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
 
 
 # ---------------------------------------------------------------------------
@@ -149,7 +155,8 @@ def create_user(
     try:
         token = auth.generate_token(username, is_admin=is_admin)
     except ValueError as e:
-        raise HTTPException(status_code=409, detail=str(e))
+        status = 409 if "already exists" in str(e) else 400
+        raise HTTPException(status_code=status, detail=str(e))
     return {
         "ok": True,
         "username": username,

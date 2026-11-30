@@ -14,6 +14,7 @@ Tokens are opaque strings (UUID4-based), never stored in plain text.
 """
 
 import json
+import re
 import hashlib
 import secrets
 import os
@@ -27,6 +28,9 @@ DATA_DIR = Path(os.environ.get("SYNC_DATA_DIR", "/data"))
 USERS_FILE = DATA_DIR / "users.json"
 
 bearer_scheme = HTTPBearer()
+
+# Usernames become directory names under {DATA_DIR}/sessions, so keep them strict.
+USERNAME_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$")
 
 
 def _load_users() -> dict:
@@ -46,6 +50,11 @@ def _hash_token(token: str) -> str:
 
 def generate_token(username: str, is_admin: bool = False) -> str:
     """Create a new user and return their raw token. Call once per user."""
+    if not USERNAME_RE.match(username or ""):
+        raise ValueError(
+            "Invalid username: use 1-64 characters from A-Z, a-z, 0-9, '.', '_', '-' "
+            "(must not start with '.')"
+        )
     users = _load_users()
     if username in users:
         raise ValueError(f"User '{username}' already exists")

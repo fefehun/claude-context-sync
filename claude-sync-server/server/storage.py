@@ -16,15 +16,50 @@ from typing import Optional
 DATA_DIR = Path(os.environ.get("SYNC_DATA_DIR", "/data"))
 SESSIONS_DIR = DATA_DIR / "sessions"
 
+MAX_NAME_LENGTH = 200
+
+
+class InvalidPathComponent(ValueError):
+    """Raised when a client-supplied name is not safe to use as a path component."""
+
+
+def safe_component(value: str, kind: str = "name") -> str:
+    """
+    Validate a single client-supplied path component (username, project, filename).
+
+    Human-readable names (spaces, accents) are allowed, but anything that could
+    escape the intended directory is rejected: path separators, '.', '..',
+    leading dots, control characters and overly long values.
+    """
+    if not isinstance(value, str) or not value or len(value) > MAX_NAME_LENGTH:
+        raise InvalidPathComponent(f"Invalid {kind}")
+    if "/" in value or "\\" in value or value.startswith("."):
+        raise InvalidPathComponent(f"Invalid {kind}")
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise InvalidPathComponent(f"Invalid {kind}")
+    return value
+
+
+def _ensure_inside(path: Path, root: Path) -> Path:
+    """Defense in depth: make sure the resolved path stays inside root."""
+    resolved = path.resolve()
+    if resolved != root.resolve() and root.resolve() not in resolved.parents:
+        raise InvalidPathComponent("Path escapes storage directory")
+    return path
+
 
 def _user_dir(username: str) -> Path:
-    return SESSIONS_DIR / username
+    safe_component(username, "username")
+    return _ensure_inside(SESSIONS_DIR / username, SESSIONS_DIR)
 
 
 def save_bundle(username: str, project: str, filename: str, data: bytes) -> Path:
-    dest_dir = _user_dir(username) / project
+    safe_component(project, "project")
+    safe_component(filename, "filename")
+    base = _user_dir(username)
+    dest_dir = _ensure_inside(base / project, base)
+    dest = _ensure_inside(dest_dir / filename, dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / filename
     dest.write_bytes(data)
     return dest
 
@@ -35,6 +70,8 @@ def list_bundles(username: str, project: Optional[str] = None) -> list[dict]:
     if not base.exists():
         return []
     results = []
+    if project:
+        safe_component(project, "project")
     projects = [base / project] if project else list(base.iterdir())
     for proj_dir in projects:
         if not proj_dir.is_dir():
@@ -85,10 +122,13 @@ def get_latest_bundle(username: str, session_prefix: str) -> Optional[Path]:
 
 def get_bundle_by_name(username: str, filename: str) -> Optional[Path]:
     """Return a specific bundle by exact filename."""
+    safe_component(filename, "filename")
     base = _user_dir(username)
     if not base.exists():
         return None
     for proj_dir in base.iterdir():
+        if not proj_dir.is_dir():
+            continue
         candidate = proj_dir / filename
         if candidate.exists():
             return candidate
