@@ -2,7 +2,7 @@
   "name": "claude-context-sync",
   "displayName": "Claude Context Sync",
   "description": "Sync Claude Code sessions between machines via Git",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "publisher": "DaleuStudio",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -116,6 +116,26 @@
         "icon": "$(cloud-upload)"
       },
       {
+        "command": "claudeContextSync.pushAll",
+        "title": "Claude Sync: Push All Sessions (all projects)",
+        "icon": "$(repo-push)"
+      },
+      {
+        "command": "claudeContextSync.pushProject",
+        "title": "Claude Sync: Push All Sessions of This Project",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "claudeContextSync.groupRemoteByDevice",
+        "title": "Claude Sync: Group Remote Bundles by Device",
+        "icon": "$(device-desktop)"
+      },
+      {
+        "command": "claudeContextSync.groupRemoteByProject",
+        "title": "Claude Sync: Group Remote Bundles by Project",
+        "icon": "$(folder)"
+      },
+      {
         "command": "claudeContextSync.pull",
         "title": "Claude Sync: Pull Session",
         "icon": "$(cloud-download)"
@@ -168,6 +188,11 @@
     "menus": {
       "view/title": [
         {
+          "command": "claudeContextSync.pushAll",
+          "when": "view == claudeSyncLocal",
+          "group": "navigation"
+        },
+        {
           "command": "claudeContextSync.refreshLocal",
           "when": "view == claudeSyncLocal",
           "group": "navigation"
@@ -175,6 +200,16 @@
         {
           "command": "claudeContextSync.toggleAutoSync",
           "when": "view == claudeSyncLocal",
+          "group": "navigation"
+        },
+        {
+          "command": "claudeContextSync.groupRemoteByDevice",
+          "when": "view == claudeSyncRemote && claudeSync.remoteGroupBy != device",
+          "group": "navigation"
+        },
+        {
+          "command": "claudeContextSync.groupRemoteByProject",
+          "when": "view == claudeSyncRemote && claudeSync.remoteGroupBy == device",
           "group": "navigation"
         },
         {
@@ -187,6 +222,11 @@
         {
           "command": "claudeContextSync.push",
           "when": "viewItem == session",
+          "group": "inline"
+        },
+        {
+          "command": "claudeContextSync.pushProject",
+          "when": "viewItem == project",
           "group": "inline"
         },
         {

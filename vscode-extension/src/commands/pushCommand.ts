@@ -5,9 +5,9 @@ import * as os from 'os';
 import { CliRunner } from '../cli/cliRunner';
 import { StatusBarManager } from '../ui/statusBar';
 import { SessionTreeProvider } from '../tree/sessionTreeProvider';
-import { SessionNode } from '../tree/treeNodes';
+import { ProjectNode, SessionNode } from '../tree/treeNodes';
 import { withCliProgress } from '../ui/progressReporter';
-import { isEncryptionEnabled } from '../config/settings';
+import { getServerUrl, getDefaultRepo, isEncryptionEnabled } from '../config/settings';
 import { SessionIndexEntry } from '../types';
 
 function getWorkspacePath(): string | undefined {
@@ -60,6 +60,74 @@ async function detectCurrentSessions(workspacePath: string): Promise<SessionCand
       }));
   } catch {
     return [];
+  }
+}
+
+/**
+ * Push many sessions at once: all projects, or a single Claude project folder.
+ * Uses `sync-push --all-projects` (skips sessions unchanged since their last push).
+ */
+async function pushMany(
+  runner: CliRunner,
+  localTree: SessionTreeProvider,
+  statusBar: StatusBarManager,
+  outputChannel: vscode.OutputChannel,
+  projectDir?: string,
+  projectLabel?: string
+): Promise<void> {
+  const target = getServerUrl() || getDefaultRepo() || 'the configured git repository';
+  const scope = projectDir ? `project "${projectLabel ?? projectDir}"` : 'ALL projects';
+  const choice = await vscode.window.showInformationMessage(
+    `Claude Sync: Push the sessions of ${scope} to ${target}? Sessions unchanged since their last push are skipped.`,
+    { modal: true },
+    'Push changed sessions',
+    'Push everything again'
+  );
+  if (!choice) { return; }
+
+  const args = ['sync-push', '--all-projects', '--compress'];
+  if (projectDir) { args.push('--project-dir', projectDir); }
+  if (choice === 'Push everything again') { args.push('--force-all'); }
+  if (isEncryptionEnabled()) { args.push('--encrypt'); }
+
+  statusBar.setState('syncing', 'Pushing sessions...');
+  let summary = '';
+  let total = 0;
+  try {
+    const result = await withCliProgress(`Claude Sync: Pushing sessions of ${scope}...`, async (progress) => {
+      return runner.run(args, {
+        timeoutMs: 6 * 60 * 60_000,
+        onLine: (line) => {
+          const head = /^Pushing (\d+) session/.exec(line);
+          if (head) { total = parseInt(head[1], 10); }
+          const step = /^\[(\d+)\/(\d+)\]\s+(\S+)/.exec(line);
+          if (step) {
+            progress.report({
+              message: `${step[1]}/${step[2]} — ${step[3]}`,
+              increment: total ? 100 / total : undefined
+            });
+          }
+          if (line.startsWith('[SUMMARY]')) { summary = line.replace('[SUMMARY]', '').trim(); }
+        }
+      });
+    });
+
+    localTree.refresh();
+    vscode.commands.executeCommand('claudeContextSync.refreshRemote');
+    if (result.exitCode === 0) {
+      statusBar.setState('success', 'Sessions pushed');
+      vscode.window.showInformationMessage(`Claude Sync: Push finished — ${summary || 'done'}.`);
+    } else {
+      const errMsg = summary || result.stderr.split('\n').filter(Boolean).pop() || 'Unknown error';
+      statusBar.setState('error', errMsg);
+      const action = await vscode.window.showWarningMessage(
+        `Claude Sync: Push finished with errors — ${errMsg}`, 'Show Output');
+      if (action === 'Show Output') { outputChannel.show(); }
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    statusBar.setState('error', msg);
+    vscode.window.showErrorMessage(`Claude Sync: Push error — ${msg}`);
   }
 }
 
@@ -116,6 +184,7 @@ export function registerPushCommand(
         const result = await withCliProgress('Claude Sync: Pushing session...', async (progress) => {
           return runner.run(args, {
             cwd: getWorkspacePath(),
+            timeoutMs: 30 * 60_000,  // big sessions (hundreds of MB) take a while
             onLine: (line) => {
               lastLine = line;
               if (line.includes('Exporting')) {
@@ -147,6 +216,14 @@ export function registerPushCommand(
         statusBar.setState('error', msg);
         vscode.window.showErrorMessage(`Claude Sync: Push error — ${msg}`);
       }
+    }),
+    vscode.commands.registerCommand('claudeContextSync.pushAll', () =>
+      pushMany(runner, localTree, statusBar, outputChannel)),
+    vscode.commands.registerCommand('claudeContextSync.pushProject', (node?: ProjectNode) => {
+      if (!(node instanceof ProjectNode)) {
+        return pushMany(runner, localTree, statusBar, outputChannel);
+      }
+      return pushMany(runner, localTree, statusBar, outputChannel, node.projectDir, node.label?.toString());
     })
   );
 }

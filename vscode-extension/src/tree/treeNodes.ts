@@ -1,4 +1,6 @@
 import * as vscode from 'vscode';
+import * as os from 'os';
+import { getDeviceName } from '../config/settings';
 import { SessionEntry, BundleGroup, BundleVersion } from '../types';
 import { LocalBackup } from '../cli/bundleReader';
 import { decodeProjectDir, formatDate } from '../cli/outputParser';
@@ -23,6 +25,15 @@ export class ProjectNode extends vscode.TreeItem {
   }
 }
 
+/** Name of this machine as sent with pushes (deviceName setting, else hostname). */
+export function localDeviceName(): string {
+  return getDeviceName().trim() || os.hostname();
+}
+
+function shorten(text: string, max: number): string {
+  return text.length > max ? text.slice(0, max) + '…' : text;
+}
+
 export class SessionNode extends vscode.TreeItem {
   readonly sessionId: string;
   readonly entry: SessionEntry;
@@ -32,21 +43,27 @@ export class SessionNode extends vscode.TreeItem {
     const collapsible = hasBackups
       ? vscode.TreeItemCollapsibleState.Collapsed
       : vscode.TreeItemCollapsibleState.None;
-    super(shortId, collapsible);
+    // Prefer the readable session name; fall back to the first prompt, then the ID
+    const name = entry.sessionName || entry.firstPrompt;
+    super(name ? `${shortId}  — ${shorten(name, 60)}` : shortId, collapsible);
     this.sessionId = entry.sessionId;
     this.entry = entry;
     this.description = formatDate(entry.modified);
-    this.tooltip = entry.firstPrompt || entry.sessionId;
+    const device = localDeviceName();
+    const md = new vscode.MarkdownString();
+    md.appendMarkdown(`**${escapeMd(name || shortId)}**\n\n`);
+    md.appendMarkdown(`Device: ${escapeMd(device)}  \n`);
+    md.appendMarkdown(`Project: ${escapeMd(decodeProjectDir(entry.projectDir))}  \n`);
+    md.appendMarkdown(`Session: \`${entry.sessionId}\`  \n`);
+    md.appendMarkdown(`Messages: ${entry.messageCount} · Modified: ${escapeMd(formatDate(entry.modified))}`);
+    this.tooltip = md;
     this.iconPath = new vscode.ThemeIcon('comment-discussion');
     this.contextValue = 'session';
-
-    if (entry.firstPrompt) {
-      const prompt = entry.firstPrompt.length > 60
-        ? entry.firstPrompt.slice(0, 60) + '…'
-        : entry.firstPrompt;
-      this.label = `${shortId}  — ${prompt}`;
-    }
   }
+}
+
+function escapeMd(text: string): string {
+  return (text || '').replace(/[\\`*_{}\[\]()#+\-.!|<>]/g, '\\$&');
 }
 
 // ─────────────────────────────────────────────
@@ -71,28 +88,51 @@ export class RemoteSessionNode extends vscode.TreeItem {
   readonly group: BundleGroup;
 
   constructor(group: BundleGroup) {
-    // Prefer the readable session name (metadata); fall back to the first prompt
+    // Label: "device · session name" (fallbacks: name, first prompt, ID prefix)
     const name = group.sessionName || group.firstPrompt;
-    const label = name
-      ? `${group.sessionPrefix} — ${name.slice(0, 50)}${name.length > 50 ? '…' : ''}`
-      : group.sessionPrefix;
+    const parts = [group.device, name ? shorten(name, 60) : ''].filter(Boolean);
+    const label = parts.length ? parts.join(' · ') : group.sessionPrefix;
     const state = group.versions.length > 1
       ? vscode.TreeItemCollapsibleState.Collapsed
       : vscode.TreeItemCollapsibleState.None;
     super(label, state);
     this.group = group;
     const when = group.versions[0]?.timestamp ?? '';
-    this.description = group.device ? `${group.device} · ${when}` : when;
-    const lines = [
-      `${group.sessionPrefix} — ${group.projectFolder}`,
-      name ? `Session: ${name}` : '',
-      group.device ? `Device: ${group.device}` : '',
-      group.username ? `User: ${group.username}` : '',
-      `${group.versions.length} version${group.versions.length !== 1 ? 's' : ''}, latest ${when}`
-    ];
-    this.tooltip = lines.filter(Boolean).join('\n');
+    this.description = `${group.sessionPrefix} · ${when}`;
+    const md = new vscode.MarkdownString();
+    md.appendMarkdown(`**${escapeMd(group.device || '(unknown device)')} · ${escapeMd(name || group.sessionPrefix)}**\n\n`);
+    md.appendMarkdown(`Project: ${escapeMd(group.projectFolder || '(none)')}  \n`);
+    md.appendMarkdown(`Session: \`${group.sessionId || group.sessionPrefix}\`  \n`);
+    if (group.username) { md.appendMarkdown(`User: ${escapeMd(group.username)}  \n`); }
+    md.appendMarkdown(`${group.versions.length} version${group.versions.length !== 1 ? 's' : ''}, latest ${escapeMd(when)}`);
+    this.tooltip = md;
     this.iconPath = new vscode.ThemeIcon('cloud');
     this.contextValue = 'remoteSession';
+  }
+}
+
+export class RemoteDeviceNode extends vscode.TreeItem {
+  readonly groups: BundleGroup[];
+  readonly device: string;
+
+  constructor(device: string, groups: BundleGroup[]) {
+    super(device || '(unknown device)', vscode.TreeItemCollapsibleState.Expanded);
+    this.device = device;
+    this.groups = groups;
+    this.description = `${groups.length} session${groups.length !== 1 ? 's' : ''}`;
+    this.iconPath = new vscode.ThemeIcon('device-desktop');
+    this.contextValue = 'remoteDevice';
+  }
+}
+
+/** Informational / error row shown in place of an empty tree. */
+export class MessageNode extends vscode.TreeItem {
+  constructor(text: string, icon: string = 'info', tooltip?: string, command?: vscode.Command) {
+    super(text, vscode.TreeItemCollapsibleState.None);
+    this.iconPath = new vscode.ThemeIcon(icon);
+    this.tooltip = tooltip ?? text;
+    if (command) { this.command = command; }
+    this.contextValue = 'message';
   }
 }
 
@@ -146,4 +186,4 @@ export class BackupNode extends vscode.TreeItem {
   }
 }
 
-export type TreeNode = ProjectNode | SessionNode | RemoteProjectNode | RemoteSessionNode | RemoteVersionNode | BackupProjectNode | BackupNode | vscode.TreeItem;
+export type TreeNode = ProjectNode | SessionNode | RemoteDeviceNode | RemoteProjectNode | RemoteSessionNode | RemoteVersionNode | MessageNode | BackupProjectNode | BackupNode | vscode.TreeItem;

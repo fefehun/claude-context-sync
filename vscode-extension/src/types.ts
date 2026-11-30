@@ -8,6 +8,7 @@ export interface SessionEntry {
   created: string;
   modified: string;
   projectDir: string;
+  sessionName?: string; // readable name from the CLI "Name:" line (may be empty)
 }
 
 export interface BundleVersion {
@@ -27,6 +28,7 @@ export interface BundleGroup {
   sessionName?: string; // readable session name (metadata, may be empty)
   device?: string;      // device of the latest version (metadata, may be empty)
   username?: string;    // owner on the central server (server mode only)
+  sessionId?: string;   // full session UUID when known
 }
 
 export interface DeviceEntry {

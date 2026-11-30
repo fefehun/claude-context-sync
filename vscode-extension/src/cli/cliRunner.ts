@@ -3,6 +3,16 @@ import * as vscode from 'vscode';
 import { CliResult } from '../types';
 import { getDefaultRepo, getDeviceName, getServerUrl } from '../config/settings';
 
+/** Hide secrets (e.g. the server token) before command lines are written to the log. */
+export function maskSecrets(args: string[]): string[] {
+  const out = [...args];
+  if (out[0] === 'token') {
+    const i = out.indexOf('--save');
+    if (i >= 0 && i + 1 < out.length) { out[i + 1] = '********'; }
+  }
+  return out;
+}
+
 export class CliRunner {
   constructor(
     private cliPath: string,
@@ -48,7 +58,7 @@ export class CliRunner {
       let stderr = '';
       let lineBuffer = '';
 
-      this.outputChannel.appendLine(`\n> ${this.cliPath} ${args.join(' ')}`);
+      this.outputChannel.appendLine(`\n> ${this.cliPath} ${maskSecrets(args).join(' ')}`);
 
       const child = cp.spawn(this.cliPath, args, {
         cwd: options?.cwd,

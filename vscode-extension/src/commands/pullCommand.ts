@@ -1,3 +1,5 @@
+import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { CliRunner } from '../cli/cliRunner';
@@ -6,6 +8,22 @@ import { RemoteTreeProvider } from '../tree/remoteTreeProvider';
 import { RemoteSessionNode, RemoteVersionNode } from '../tree/treeNodes';
 import { withCliProgress } from '../ui/progressReporter';
 import { BundleGroup } from '../types';
+
+/**
+ * Find a local copy of a session (any Claude project folder) by full ID or 8-char prefix.
+ * Returns the project folder name, or undefined if the session is not present locally.
+ */
+function findLocalSession(sessionIdOrPrefix: string): string | undefined {
+  const projectsDir = path.join(os.homedir(), '.claude', 'projects');
+  let dirs: string[];
+  try { dirs = fs.readdirSync(projectsDir); } catch { return undefined; }
+  for (const dir of dirs) {
+    let files: string[];
+    try { files = fs.readdirSync(path.join(projectsDir, dir)); } catch { continue; }
+    if (files.some(f => f.endsWith('.jsonl') && f.startsWith(sessionIdOrPrefix))) { return dir; }
+  }
+  return undefined;
+}
 
 function getWorkspacePath(): string | undefined {
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -98,6 +116,7 @@ export function registerPullCommand(
       let sessionPrefix: string | undefined;
       let bundleProjectFolder: string | undefined;
       let exactBundleFile: string | undefined;
+      let fullSessionId: string | undefined;
 
       if (node instanceof RemoteVersionNode) {
         sessionPrefix = node.sessionPrefix;
@@ -105,9 +124,11 @@ export function registerPullCommand(
         // find the group to get projectFolder
         const group = remoteTree.getGroups().find(g => g.sessionPrefix === sessionPrefix);
         bundleProjectFolder = group?.projectFolder;
+        fullSessionId = group?.sessionId;
       } else if (node instanceof RemoteSessionNode) {
         sessionPrefix = node.group.sessionPrefix;
         bundleProjectFolder = node.group.projectFolder;
+        fullSessionId = node.group.sessionId;
         // Always pull the latest version when clicking the session node
         exactBundleFile = node.group.versions[0]?.filename;
       } else {
@@ -154,6 +175,24 @@ export function registerPullCommand(
 
       if (!sessionPrefix) { return; }
 
+      // Never overwrite a local session by default: if it already exists here,
+      // only continue after an explicit, modal "Overwrite" confirmation.
+      let overwrite = false;
+      const existingDir = findLocalSession(fullSessionId || sessionPrefix);
+      if (existingDir) {
+        const answer = await vscode.window.showWarningMessage(
+          `Claude Sync: Session ${sessionPrefix} already exists on this machine (${existingDir}). ` +
+          `Pulling it would OVERWRITE the local session with the remote version.`,
+          { modal: true },
+          'Overwrite local session'
+        );
+        if (answer !== 'Overwrite local session') {
+          vscode.window.showInformationMessage(`Claude Sync: Pull cancelled — local session ${sessionPrefix} left unchanged.`);
+          return;
+        }
+        overwrite = true;
+      }
+
       // Determine target project path, with mismatch detection
       const workspacePath = getWorkspacePath();
       let targetProjectPath = workspacePath;
@@ -180,7 +219,8 @@ export function registerPullCommand(
         targetProjectPath = uris[0].fsPath;
       }
 
-      const args = ['sync-pull', sessionPrefix, '--force'];
+      // --no-overwrite also guards inside the CLI (e.g. if the session appeared meanwhile)
+      const args = ['sync-pull', sessionPrefix, overwrite ? '--force' : '--no-overwrite'];
       if (exactBundleFile) {
         args.push('--bundle-file', exactBundleFile);
       }
@@ -194,6 +234,7 @@ export function registerPullCommand(
       try {
         const result = await withCliProgress('Claude Sync: Pulling session...', async (progress) => {
           return runner.run(args, {
+            timeoutMs: 30 * 60_000,
             onLine: (line) => {
               lastLine = line;
               if (line.includes('Fetching') || line.includes('Cloning')) {

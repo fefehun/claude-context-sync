@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 
 export async function withCliProgress<T>(
   title: string,
-  fn: (progress: vscode.Progress<{ message?: string }>) => Promise<T>
+  fn: (progress: vscode.Progress<{ message?: string; increment?: number }>) => Promise<T>
 ): Promise<T> {
   return vscode.window.withProgress(
     {

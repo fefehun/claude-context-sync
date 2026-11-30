@@ -1069,7 +1069,9 @@ def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, ve
 @click.option('--verbose', is_flag=True, default=False, help='Write detailed output to ~/.claude-context-sync/logs/app.log')
 @click.option('--all', 'pull_all', is_flag=True, default=False, help='Pull all available bundles from the repository (latest version of each session)')
 @click.option('--bundle-file', default=None, help='Exact bundle filename to pull (used by extension to pull a specific version)')
-def sync_pull(session_id_prefix, repo, force, project_path, latest, auto, verbose, pull_all, bundle_file):
+@click.option('--no-overwrite', is_flag=True, default=False,
+              help='Never overwrite: fail if the session already exists locally in any project (ignored with --force)')
+def sync_pull(session_id_prefix, repo, force, project_path, latest, auto, verbose, pull_all, bundle_file, no_overwrite):
     """Pull bundle from Git repository and import session.
 
     If SESSION_ID_PREFIX is omitted, shows an interactive grouped picker.
@@ -1124,11 +1126,16 @@ def sync_pull(session_id_prefix, repo, force, project_path, latest, auto, verbos
             if not auto:
                 click.echo(f"Importing session from server bundle...")
             importer = SessionImporter()
-            importer.import_session(bundle_path, force=force, project_path_override=resolved)
+            importer.import_session(bundle_path, force=force, project_path_override=resolved,
+                                    no_overwrite=no_overwrite)
             click.echo(f"[OK] Session imported to: {resolved}")
             return
         except click.Abort:
             raise
+        except FileExistsError as e:
+            # Not a server problem: don't fall back to git, just report it
+            click.echo(f"[ERROR] {e}", err=True)
+            sys.exit(3)
         except Exception as e:
             click.echo(f"  [WARN] Server pull failed ({e}), falling back to git...", err=True)
 
@@ -1289,7 +1296,8 @@ def sync_pull(session_id_prefix, repo, force, project_path, latest, auto, verbos
 
         # Import session — in auto mode always force-overwrite (hook must stay up to date)
         importer = SessionImporter()
-        success = importer.import_session(bundle_path, force=force or auto, project_path_override=resolved)
+        success = importer.import_session(bundle_path, force=force or auto, project_path_override=resolved,
+                                          no_overwrite=no_overwrite)
 
         if success:
             if auto:

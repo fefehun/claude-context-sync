@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { detectCli } from './cli/cliLocator';
 import { CliRunner } from './cli/cliRunner';
 import { SessionTreeProvider } from './tree/sessionTreeProvider';
-import { RemoteTreeProvider } from './tree/remoteTreeProvider';
+import { RemoteTreeProvider, RemoteGroupBy } from './tree/remoteTreeProvider';
 import { StatusBarManager } from './ui/statusBar';
 import { registerPushCommand } from './commands/pushCommand';
 import { registerPullCommand } from './commands/pullCommand';
@@ -42,18 +42,33 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const runner = new CliRunner(cliPath, outputChannel);
 
   // Sync server config to CLI (always sync so clearing the setting also clears the CLI)
-  const serverUrl = getServerUrl();
-  runner.run(['server-url', serverUrl]).catch(() => {});
-  if (serverUrl) {
-    const token = getServerToken();
-    if (token) {
-      runner.run(['token', '--save', token]).catch(() => {});
-    }
-  }
+  await syncServerConfigToCli(runner);
 
   // Tree providers
   const localTree = new SessionTreeProvider(runner);
   const remoteTree = new RemoteTreeProvider(runner);
+
+  // Remote panel grouping (by project / by device), remembered across sessions
+  const setRemoteGroupBy = (mode: RemoteGroupBy) => {
+    remoteTree.setGroupBy(mode);
+    context.globalState.update('remoteGroupBy', mode);
+    vscode.commands.executeCommand('setContext', 'claudeSync.remoteGroupBy', mode);
+  };
+  setRemoteGroupBy(context.globalState.get<RemoteGroupBy>('remoteGroupBy', 'project'));
+
+  // Apply setting changes immediately (no window reload needed)
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeConfiguration(async (e) => {
+      if (e.affectsConfiguration('claudeContextSync.serverUrl') ||
+          e.affectsConfiguration('claudeContextSync.serverToken')) {
+        outputChannel.appendLine('Settings changed: syncing server URL/token to the CLI');
+        await syncServerConfigToCli(runner);
+        remoteTree.refresh();
+      } else if (e.affectsConfiguration('claudeContextSync.deviceName')) {
+        localTree.refresh();
+      }
+    })
+  );
 
   context.subscriptions.push(
     vscode.window.registerTreeDataProvider('claudeSyncLocal', localTree),
@@ -82,6 +97,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(
     vscode.commands.registerCommand('claudeContextSync.refreshLocal', () => localTree.refresh()),
     vscode.commands.registerCommand('claudeContextSync.refreshRemote', () => remoteTree.refresh()),
+    vscode.commands.registerCommand('claudeContextSync.groupRemoteByDevice', () => setRemoteGroupBy('device')),
+    vscode.commands.registerCommand('claudeContextSync.groupRemoteByProject', () => setRemoteGroupBy('project')),
     vscode.commands.registerCommand('claudeContextSync.showOutput', () => outputChannel.show()),
     vscode.commands.registerCommand('claudeContextSync.openSetupWizard', () => {
       vscode.window.showInformationMessage(
@@ -128,6 +145,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         vscode.commands.executeCommand('workbench.action.openSettings', 'claudeContextSync');
       }
     });
+  }
+}
+
+/** Pass serverUrl / serverToken settings to the CLI config (token is masked in the log). */
+async function syncServerConfigToCli(runner: CliRunner): Promise<void> {
+  const serverUrl = getServerUrl();
+  await runner.run(['server-url', serverUrl]).catch(() => undefined);
+  if (serverUrl) {
+    const token = getServerToken();
+    if (token) {
+      await runner.run(['token', '--save', token]).catch(() => undefined);
+    }
   }
 }
 

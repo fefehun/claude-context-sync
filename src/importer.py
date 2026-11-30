@@ -266,7 +266,8 @@ class SessionImporter:
             json.dump(index, f, indent=2, ensure_ascii=False)
 
     def import_session(self, bundle_path: str, force: bool = False,
-                       project_path_override: Optional[str] = None) -> bool:
+                       project_path_override: Optional[str] = None,
+                       no_overwrite: bool = False) -> bool:
         """
         Import a session from a bundle file.
 
@@ -275,6 +276,9 @@ class SessionImporter:
             force: If True, overwrite an existing session
             project_path_override: Local project path on this device.
                 If None, defaults to the current working directory.
+            no_overwrite: If True (and not force), refuse to import when the
+                session already exists locally in ANY project (raises
+                FileExistsError) instead of backing it up and overwriting it.
 
         Returns:
             True if the import succeeded
@@ -339,6 +343,17 @@ class SessionImporter:
 
         # 6. Check if session already exists
         session_file = project_dir / f"{session_id}.jsonl"
+
+        if no_overwrite and not force:
+            existing = [session_file] if session_file.exists() else []
+            projects_root = Path.home() / ".claude" / "projects"
+            if projects_root.exists():
+                existing += [p for p in projects_root.glob(f"*/{session_id}.jsonl") if p != session_file]
+            if existing:
+                raise FileExistsError(
+                    f"Session {session_id} already exists locally ({existing[0].parent.name}); "
+                    f"not overwriting it. Use --force to overwrite."
+                )
 
         if session_file.exists() and not force:
             # Auto-backup existing session before overwriting instead of aborting

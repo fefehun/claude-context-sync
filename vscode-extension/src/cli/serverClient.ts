@@ -91,6 +91,7 @@ export function groupServerBundles(bundles: ServerBundle[]): BundleGroup[] {
         sessionName: name,
         device: items[0].device || '',
         username: items[0].username,
+        sessionId: items[0].session_id || undefined,
         versions
       }
     });

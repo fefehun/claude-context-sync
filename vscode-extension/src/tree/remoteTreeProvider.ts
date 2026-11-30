@@ -4,7 +4,9 @@ import { readLocalBundles, groupBundles } from '../cli/bundleReader';
 import { fetchServerBundles, groupServerBundles } from '../cli/serverClient';
 import { getServerUrl, getServerToken } from '../config/settings';
 import { BundleGroup } from '../types';
-import { RemoteProjectNode, RemoteSessionNode, RemoteVersionNode, TreeNode } from './treeNodes';
+import { MessageNode, RemoteDeviceNode, RemoteProjectNode, RemoteSessionNode, RemoteVersionNode, TreeNode } from './treeNodes';
+
+export type RemoteGroupBy = 'project' | 'device';
 
 export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   private _onDidChangeTreeData = new vscode.EventEmitter<TreeNode | undefined | void>();
@@ -13,8 +15,15 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   private groups: BundleGroup[] = [];
   private loading = false;
   private loaded = false;
+  private lastError = '';
+  private groupBy: RemoteGroupBy = 'project';
 
   constructor(private runner: CliRunner) {}
+
+  setGroupBy(mode: RemoteGroupBy): void {
+    this.groupBy = mode;
+    this._onDidChangeTreeData.fire();
+  }
 
   getGroups(): BundleGroup[] {
     return this.groups;
@@ -25,6 +34,7 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
    * In server mode there is no local copy, so this lists from the server instead.
    */
   loadLocal(): void {
+    this.lastError = '';
     if (getServerUrl()) {
       this.refresh();
       return;
@@ -49,6 +59,7 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   }
 
   private async loadRemote(): Promise<void> {
+    this.lastError = '';
     const serverUrl = getServerUrl();
     if (serverUrl) {
       await this.loadFromServer(serverUrl);
@@ -81,13 +92,15 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
 
   /** Server mode: list bundles straight from the central server API. */
   private async loadFromServer(serverUrl: string): Promise<void> {
+    this.lastError = '';
     try {
       const bundles = await fetchServerBundles(serverUrl, getServerToken());
       this.groups = groupServerBundles(bundles);
     } catch (err) {
       this.groups = [];
+      this.lastError = err instanceof Error ? err.message : String(err);
       vscode.window.showErrorMessage(
-        `Claude Sync: Could not list bundles from server ${serverUrl}. ${err instanceof Error ? err.message : err}`
+        `Claude Sync: Could not list bundles from server ${serverUrl}. ${this.lastError}`
       );
     }
     this.loading = false;
@@ -109,7 +122,21 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     }
 
     if (!element) {
-      return this.buildProjectNodes();
+      if (this.lastError) {
+        return [new MessageNode(`Server error: ${this.lastError}`, 'error', this.lastError,
+          { command: 'claudeContextSync.refreshRemote', title: 'Retry' })];
+      }
+      if (this.groups.length === 0) {
+        const text = getServerUrl()
+          ? 'No sessions on the server yet — use "Push All" in Local Sessions'
+          : 'No bundles in the local git sync folder yet';
+        return [new MessageNode(text)];
+      }
+      return this.groupBy === 'device' ? this.buildDeviceNodes() : this.buildProjectNodes(this.groups);
+    }
+
+    if (element instanceof RemoteDeviceNode) {
+      return this.buildProjectNodes(element.groups);
     }
 
     if (element instanceof RemoteProjectNode) {
@@ -123,9 +150,22 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     return [];
   }
 
-  private buildProjectNodes(): RemoteProjectNode[] {
+  /** Device > Project > Session; sessions without device metadata go to "(unknown device)". */
+  private buildDeviceNodes(): RemoteDeviceNode[] {
     const map = new Map<string, BundleGroup[]>();
     for (const g of this.groups) {
+      const key = g.device || '';
+      if (!map.has(key)) { map.set(key, []); }
+      map.get(key)!.push(g);
+    }
+    return [...map.entries()]
+      .sort(([a], [b]) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)))
+      .map(([device, groups]) => new RemoteDeviceNode(device, groups));
+  }
+
+  private buildProjectNodes(source: BundleGroup[]): RemoteProjectNode[] {
+    const map = new Map<string, BundleGroup[]>();
+    for (const g of source) {
       const key = g.projectFolder || '(root)';
       if (!map.has(key)) { map.set(key, []); }
       map.get(key)!.push(g);

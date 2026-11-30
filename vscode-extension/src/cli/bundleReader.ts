@@ -194,6 +194,7 @@ export function groupBundles(bundles: LocalBundle[]): BundleGroup[] {
       firstPrompt: '',  // not available from filesystem — would need to read bundle JSON
       sessionName,
       device: items[0]?.device ?? '',
+      sessionId: items[0]?.sessionId,
       versions
     });
   }

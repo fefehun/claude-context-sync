@@ -32,7 +32,8 @@ export function parseListOutput(text: string): SessionEntry[] {
         messageCount: 0,
         created: '',
         modified: '',
-        projectDir: ''
+        projectDir: '',
+        sessionName: ''
       };
       continue;
     }
@@ -40,7 +41,9 @@ export function parseListOutput(text: string): SessionEntry[] {
     if (!current) { continue; }
 
     const trimmed = line.trim();
-    if (trimmed.startsWith('First prompt:')) {
+    if (trimmed.startsWith('Name:')) {
+      current.sessionName = trimmed.replace('Name:', '').trim();
+    } else if (trimmed.startsWith('First prompt:')) {
       current.firstPrompt = trimmed.replace('First prompt:', '').trim();
     } else if (trimmed.startsWith('Messages:')) {
       current.messageCount = parseInt(trimmed.replace('Messages:', '').trim(), 10) || 0;
