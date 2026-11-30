@@ -4,7 +4,9 @@ dashboard.py — Admin web dashboard (HTML, Jinja2).
 Routes:
   GET  /admin/              → dashboard stats page
   GET  /admin/users         → users table
-  GET  /admin/sessions      → all sessions table
+  GET  /admin/sessions      → sessions (grouped, search, sort, delete)
+  POST /admin/sessions/delete → delete a session or one version
+  GET  /admin/devices       → devices overview
   GET  /admin/shares        → shares table
   POST /admin/users/create  → create user form action
   POST /admin/users/{u}/delete → delete user form action
@@ -164,8 +166,40 @@ async def delete_user_form(request: Request, username: str):
 # Sessions
 # ---------------------------------------------------------------------------
 
+def _group_sessions(bundles: list) -> list:
+    """One entry per (user, session) with its versions newest first."""
+    groups: dict = {}
+    for b in bundles:
+        groups.setdefault((b["username"], b["session_id"]), []).append(b)
+    result = []
+    for (username, session_id), versions in groups.items():
+        versions.sort(key=lambda v: v["modified"], reverse=True)
+        latest = versions[0]
+        result.append({
+            "username": username,
+            "session_id": session_id,
+            "session_prefix": latest["session_prefix"],
+            "session_name": next((v["session_name"] for v in versions if v.get("session_name")), ""),
+            "device": latest.get("device", ""),
+            "client_version": latest.get("client_version", ""),
+            "project": latest["project"],
+            "modified": latest["modified"],
+            "size": sum(v["size"] for v in versions),
+            "versions": versions,
+        })
+    return result
+
+
+SORTS = {
+    "latest": (lambda g: g["modified"], True),
+    "name": (lambda g: (g["session_name"] or g["session_prefix"]).lower(), False),
+    "size": (lambda g: g["size"], True),
+}
+
+
 @router.get("/sessions", response_class=HTMLResponse)
-def sessions_page(request: Request, user: Optional[str] = None, device: Optional[str] = None):
+def sessions_page(request: Request, user: Optional[str] = None, device: Optional[str] = None,
+                  q: Optional[str] = None, sort: str = "latest", msg: Optional[str] = None):
     admin, redirect = _require_admin(request)
     if redirect:
         return redirect
@@ -174,20 +208,66 @@ def sessions_page(request: Request, user: Optional[str] = None, device: Optional
     users = sorted({b["username"] for b in all_bundles})
     devices = sorted({b["device"] for b in all_bundles if b.get("device")})
 
-    bundles = [
+    sessions = _group_sessions([
         b for b in all_bundles
         if (not user or b["username"] == user) and (not device or b.get("device") == device)
-    ]
-    # Group by user, newest first within each user
-    bundles.sort(key=lambda b: b["modified"], reverse=True)
-    bundles.sort(key=lambda b: b["username"])
+    ])
+    if q:
+        needle = q.lower()
+        sessions = [g for g in sessions if any(
+            needle in (g.get(k) or "").lower()
+            for k in ("session_name", "device", "project", "session_id", "username"))]
+    key, reverse = SORTS.get(sort, SORTS["latest"])
+    sessions.sort(key=key, reverse=reverse)
 
     return templates.TemplateResponse(
         "sessions.html",
-        {"request": request, "bundles": bundles, "active": "sessions",
-         "users": users, "devices": devices,
-         "selected_user": user or "", "selected_device": device or ""},
+        {"request": request, "sessions": sessions, "active": "sessions",
+         "users": users, "devices": devices, "selected_user": user or "",
+         "selected_device": device or "", "q": q or "", "sort": sort if sort in SORTS else "latest",
+         "message": msg or ""},
     )
+
+
+@router.post("/sessions/delete")
+async def delete_session_form(request: Request, username: str = Form(...), prefix: str = Form(...),
+                              filename: Optional[str] = Form(None), back: str = Form("/admin/sessions")):
+    """Delete a whole session (all versions) or a single version (filename)."""
+    admin, redirect = _require_admin(request)
+    if redirect:
+        return redirect
+    try:
+        count = storage.delete_bundle(username, prefix, filename=filename or None)
+        msg = f"Deleted {count} bundle(s)."
+    except Exception as e:
+        msg = f"Delete failed: {e}"
+    # Only redirect back inside the admin UI
+    target = back if back.startswith("/admin/sessions") else "/admin/sessions"
+    sep = "&" if "?" in target else "?"
+    from urllib.parse import quote
+    return RedirectResponse(f"{target}{sep}msg={quote(msg)}", status_code=302)
+
+
+@router.get("/devices", response_class=HTMLResponse)
+def devices_page(request: Request):
+    admin, redirect = _require_admin(request)
+    if redirect:
+        return redirect
+    rows: dict = {}
+    for b in storage.list_all_bundles():
+        key = (b["username"], b.get("device") or "")
+        r = rows.setdefault(key, {"username": key[0], "device": key[1], "last_sync": "",
+                                  "sessions": set(), "size": 0, "client_version": ""})
+        r["sessions"].add(b["session_id"])
+        r["size"] += b["size"]
+        if b["modified"] > r["last_sync"]:
+            r["last_sync"] = b["modified"]
+            r["client_version"] = b.get("client_version", "")
+    devices = sorted(rows.values(), key=lambda r: r["last_sync"], reverse=True)
+    for r in devices:
+        r["sessions"] = len(r["sessions"])
+    return templates.TemplateResponse(
+        "devices.html", {"request": request, "devices": devices, "active": "devices"})
 
 
 # ---------------------------------------------------------------------------

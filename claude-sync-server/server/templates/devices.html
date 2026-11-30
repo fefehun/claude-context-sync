@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Devices — Claude Sync Admin{% endblock %}
+{% block content %}
+<h1>Devices</h1>
+
+<div class="table-wrap">
+  <div class="table-header">
+    <h2 style="margin:0;">Devices ({{ devices | length }})</h2>
+  </div>
+  {% if devices %}
+  <table>
+    <thead>
+      <tr>
+        <th>Device</th>
+        <th>User</th>
+        <th>Last sync</th>
+        <th>Sessions</th>
+        <th>Size</th>
+        <th>Client version</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for d in devices %}
+      <tr>
+        <td><a href="/admin/sessions?device={{ d.device | urlencode }}&user={{ d.username | urlencode }}">{{ d.device or "(unknown device)" }}</a></td>
+        <td class="mono">{{ d.username }}</td>
+        <td>{{ d.last_sync[:16] | replace("T", " ") }}</td>
+        <td>{{ d.sessions }}</td>
+        <td>{{ "%.1f" | format(d.size / 1048576) }} MB</td>
+        <td>{{ d.client_version or "— (older than 0.7.0)" }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+    <p class="empty">No devices have pushed sessions yet.</p>
+  {% endif %}
+</div>
+{% endblock %}

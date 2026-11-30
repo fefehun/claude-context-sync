@@ -1,64 +1,103 @@
 {% extends "base.html" %}
 {% block title %}Sessions — Claude Sync Admin{% endblock %}
 {% block content %}
-<h1>All Sessions</h1>
+<h1>Sessions</h1>
+
+{% if message %}<div class="alert alert-success">{{ message }}</div>{% endif %}
 
 <form method="GET" action="/admin/sessions" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:16px;">
+  <input type="search" name="q" value="{{ q }}" placeholder="Search name, device, project, ID, user" style="width:280px;">
   <label>User
     <select name="user" onchange="this.form.submit()">
       <option value="">All users</option>
-      {% for u in users %}
-      <option value="{{ u }}" {% if u == selected_user %}selected{% endif %}>{{ u }}</option>
-      {% endfor %}
+      {% for u in users %}<option value="{{ u }}" {% if u == selected_user %}selected{% endif %}>{{ u }}</option>{% endfor %}
     </select>
   </label>
   <label>Device
     <select name="device" onchange="this.form.submit()">
       <option value="">All devices</option>
-      {% for d in devices %}
-      <option value="{{ d }}" {% if d == selected_device %}selected{% endif %}>{{ d }}</option>
-      {% endfor %}
+      {% for d in devices %}<option value="{{ d }}" {% if d == selected_device %}selected{% endif %}>{{ d }}</option>{% endfor %}
     </select>
   </label>
-  <noscript><button type="submit" class="btn btn-green">Filter</button></noscript>
-  {% if selected_user or selected_device %}<a href="/admin/sessions">Clear filter</a>{% endif %}
+  <label>Sort
+    <select name="sort" onchange="this.form.submit()">
+      <option value="latest" {% if sort == 'latest' %}selected{% endif %}>Latest first</option>
+      <option value="name" {% if sort == 'name' %}selected{% endif %}>Name</option>
+      <option value="size" {% if sort == 'size' %}selected{% endif %}>Size</option>
+    </select>
+  </label>
+  <button type="submit" class="btn btn-green">Search</button>
+  {% if q or selected_user or selected_device %}<a href="/admin/sessions">Clear</a>{% endif %}
 </form>
 
 <div class="table-wrap">
   <div class="table-header">
-    <h2 style="margin:0;">Bundles ({{ bundles | length }})</h2>
+    <h2 style="margin:0;">Sessions ({{ sessions | length }})</h2>
   </div>
-  {% if bundles %}
+  {% if sessions %}
   <table>
     <thead>
       <tr>
-        <th>User</th>
+        <th>Session name</th>
         <th>Device</th>
-        <th>Session</th>
+        <th>User</th>
         <th>Project</th>
         <th>Session ID</th>
+        <th>Versions</th>
         <th>Size</th>
-        <th>Modified</th>
+        <th>Latest</th>
+        <th></th>
       </tr>
     </thead>
     <tbody>
-      {% for b in bundles %}
+      {% for s in sessions %}
       <tr>
-        <td class="mono">{{ b.username }}</td>
-        <td>{{ b.device or "—" }}</td>
-        <td style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="{{ b.session_name }}">
-          {{ b.session_name or "—" }}
+        <td style="max-width:320px;" title="{{ s.session_name }}">
+          <details>
+            <summary style="cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ s.session_name or "—" }}</summary>
+            <table style="margin-top:6px;">
+              {% for v in s.versions %}
+              <tr>
+                <td class="mono" title="{{ v.filename }}">{{ v.modified[:19] | replace("T", " ") }}{% if loop.first %} (latest){% endif %}</td>
+                <td>{{ v.device or "—" }}</td>
+                <td>{{ "%.1f" | format(v.size / 1048576) }} MB</td>
+                <td>
+                  <form method="POST" action="/admin/sessions/delete" class="inline"
+                        onsubmit="return confirm('Delete this version of {{ s.session_name or s.session_prefix }}?');">
+                    <input type="hidden" name="username" value="{{ s.username }}">
+                    <input type="hidden" name="prefix" value="{{ s.session_id }}">
+                    <input type="hidden" name="filename" value="{{ v.filename }}">
+                    <input type="hidden" name="back" value="{{ request.url.path }}?{{ request.url.query }}">
+                    <button type="submit" class="btn btn-ghost">Delete version</button>
+                  </form>
+                </td>
+              </tr>
+              {% endfor %}
+            </table>
+          </details>
         </td>
-        <td>{{ b.project }}</td>
-        <td title="{{ b.filename }}"><span class="mono">{{ b.session_prefix }}</span></td>
-        <td>{{ "%.1f" | format(b.size / 1024) }} KB</td>
-        <td>{{ b.modified[:19] | replace("T", " ") }}</td>
+        <td>{{ s.device or "—" }}</td>
+        <td class="mono">{{ s.username }}</td>
+        <td>{{ s.project }}</td>
+        <td title="{{ s.session_id }}"><span class="mono">{{ s.session_prefix }}</span></td>
+        <td>{{ s.versions | length }}</td>
+        <td>{{ "%.1f" | format(s.size / 1048576) }} MB</td>
+        <td>{{ s.modified[:16] | replace("T", " ") }}</td>
+        <td>
+          <form method="POST" action="/admin/sessions/delete" class="inline"
+                onsubmit="return confirm('Delete ALL {{ s.versions | length }} version(s) of {{ s.session_name or s.session_prefix }} ({{ s.username }})?');">
+            <input type="hidden" name="username" value="{{ s.username }}">
+            <input type="hidden" name="prefix" value="{{ s.session_id }}">
+            <input type="hidden" name="back" value="{{ request.url.path }}?{{ request.url.query }}">
+            <button type="submit" class="btn btn-red">Delete</button>
+          </form>
+        </td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
   {% else %}
-    <p class="empty">No bundles stored yet.</p>
+    <p class="empty">No sessions{% if q or selected_user or selected_device %} match the filter{% else %} stored yet{% endif %}.</p>
   {% endif %}
 </div>
 {% endblock %}

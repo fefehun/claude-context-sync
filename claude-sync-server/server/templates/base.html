@@ -169,7 +169,7 @@
     .btn-ghost:hover { background: #45475a; }
 
     form.inline { display: inline; }
-    input[type="text"], input[type="password"], select {
+    input[type="text"], input[type="password"], input[type="search"], select {
       background: #313244;
       border: 1px solid #45475a;
       border-radius: 6px;
@@ -199,6 +199,7 @@
     <a href="/admin/" {% if active == 'dashboard' %}class="active"{% endif %}>Dashboard</a>
     <a href="/admin/users" {% if active == 'users' %}class="active"{% endif %}>Users</a>
     <a href="/admin/sessions" {% if active == 'sessions' %}class="active"{% endif %}>Sessions</a>
+    <a href="/admin/devices" {% if active == 'devices' %}class="active"{% endif %}>Devices</a>
     <a href="/admin/shares" {% if active == 'shares' %}class="active"{% endif %}>Shares</a>
     <span class="spacer"></span>
     <a href="/admin/login" class="logout">Logout</a>

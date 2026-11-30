@@ -14,6 +14,10 @@ services:
       # Without SYNC_ADMIN_TOKEN a random token is printed once: docker compose logs sync-server
       - SYNC_ADMIN_USER=${SYNC_ADMIN_USER:-}
       - SYNC_ADMIN_TOKEN=${SYNC_ADMIN_TOKEN:-}
+      # Keep only the newest N versions of each session (0 = keep all)
+      - SYNC_KEEP_VERSIONS=${SYNC_KEEP_VERSIONS:-3}
+      # Maximum bundle upload size in MB (uploads are streamed to disk)
+      - SYNC_MAX_UPLOAD_MB=${SYNC_MAX_UPLOAD_MB:-500}
       # Optional: set to enable git backup of all bundles
       # - SYNC_GIT_BACKUP_REPO=git@github.com:your-org/backup-repo.git
     # Resource limits (adjust to your host)

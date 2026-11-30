@@ -41,10 +41,18 @@ async def lifespan(app: FastAPI):
         msg = f"Admin bootstrap failed: {e}"
     if msg:
         print(f"[bootstrap] {msg}", flush=True)
+    try:
+        moved = storage.migrate_session_folders()
+        if moved:
+            print(f"[migrate] moved {moved} bundle(s) so each session lives in one project folder", flush=True)
+    except Exception as e:
+        print(f"[migrate] WARNING: {e}", flush=True)
     yield
 
 
-app = FastAPI(title="Claude Sync Server", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Claude Sync Server", version="1.1.0", lifespan=lifespan)
+
+MAX_UPLOAD_BYTES = int(os.environ.get("SYNC_MAX_UPLOAD_MB", "500") or 500) * 1024 * 1024
 
 # Mount admin web dashboard
 app.include_router(dashboard.router, prefix="/admin")
@@ -77,29 +85,34 @@ async def push_session(
     device: Optional[str] = Form(None),
     session_name: Optional[str] = Form(None),
     session_id: Optional[str] = Form(None),
+    client_version: Optional[str] = Form(None),
     user: dict = Depends(auth.get_current_user),
 ):
     """Upload a bundle file. project = project folder name, filename = bundle filename.
 
-    device / session_name / session_id are optional metadata (newer clients);
-    they are stored next to the bundle and returned by the list endpoints.
+    device / session_name / session_id / client_version are optional metadata
+    (newer clients); stored next to the bundle and returned by the list endpoints.
+    The upload is streamed to disk; only the newest SYNC_KEEP_VERSIONS versions
+    of the session are kept.
     """
-    data = await file.read()
-    if len(data) == 0:
+    meta = {"device": device, "session_name": session_name, "session_id": session_id,
+            "client_version": client_version}
+    try:
+        path, size = await storage.save_bundle_stream(
+            user["username"], project, filename, file, MAX_UPLOAD_BYTES, meta=meta)
+    except storage.EmptyUpload:
         raise HTTPException(status_code=400, detail="Empty file")
-    if len(data) > 500 * 1024 * 1024:  # 500 MB hard limit
-        raise HTTPException(status_code=413, detail="Bundle too large (max 500 MB)")
-
-    meta = {"device": device, "session_name": session_name, "session_id": session_id}
-    path = storage.save_bundle(user["username"], project, filename, data, meta=meta)
+    except storage.UploadTooLarge:
+        raise HTTPException(status_code=413,
+                            detail=f"Bundle too large (max {MAX_UPLOAD_BYTES // (1024 * 1024)} MB)")
     git_backup.backup_bundle(path, user["username"])
 
     return {
         "ok": True,
         "username": user["username"],
-        "project": project,
+        "project": path.parent.name,
         "filename": filename,
-        "size": len(data),
+        "size": size,
         "device": device or "",
         "session_name": session_name or "",
     }
@@ -154,13 +167,35 @@ def download_session(
 @app.delete("/api/sessions/{prefix}")
 def delete_session(
     prefix: str,
+    filename: Optional[str] = None,
     user: dict = Depends(auth.get_current_user),
 ):
-    """Delete all bundles matching the session prefix."""
-    count = storage.delete_bundle(user["username"], prefix)
+    """Delete all versions of one of my sessions, or only the version `filename`."""
+    count = storage.delete_bundle(user["username"], prefix, filename=filename)
     if count == 0:
         raise HTTPException(status_code=404, detail=f"No bundles found for prefix '{prefix}'")
     return {"ok": True, "deleted": count}
+
+
+# ---------------------------------------------------------------------------
+# Per-project Claude memory
+# ---------------------------------------------------------------------------
+
+@app.post("/api/memory/{project}")
+async def push_memory(project: str, request: Request, user: dict = Depends(auth.get_current_user)):
+    """Upsert the memory files of one of my projects: JSON body {"files": {name: content}}."""
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Expected a JSON body")
+    count = storage.save_memory(user["username"], project, (body or {}).get("files", {}))
+    return {"ok": True, "project": project, "files": count}
+
+
+@app.get("/api/memory/{project}")
+def get_memory(project: str, user: dict = Depends(auth.get_current_user)):
+    """Return the memory files stored for one of my projects."""
+    return {"project": project, "files": storage.load_memory(user["username"], project)}
 
 
 # ---------------------------------------------------------------------------
@@ -208,6 +243,20 @@ def list_users(admin: dict = Depends(auth.require_admin)):
 def admin_list_sessions(admin: dict = Depends(auth.require_admin)):
     """List all bundles from all users."""
     return {"bundles": storage.list_all_bundles()}
+
+
+@app.delete("/api/admin/sessions/{username}/{prefix}")
+def admin_delete_session(
+    username: str,
+    prefix: str,
+    filename: Optional[str] = None,
+    admin: dict = Depends(auth.require_admin),
+):
+    """Admin: delete all versions of any user's session, or only the version `filename`."""
+    count = storage.delete_bundle(username, prefix, filename=filename)
+    if count == 0:
+        raise HTTPException(status_code=404, detail="No matching bundles")
+    return {"ok": True, "deleted": count}
 
 
 @app.get("/api/admin/dashboard")
@@ -275,6 +324,25 @@ def revoke_share(
     return {"ok": True, "revoked": share_id}
 
 
+def _recent_user_messages(bundle: dict, limit: int = 5) -> list:
+    """Last `limit` typed user prompts of a bundle (session.messages, type 'user'), 200 chars each."""
+    messages = (bundle.get("session") or {}).get("messages") or bundle.get("messages") or []
+    texts = []
+    for m in messages:
+        if not isinstance(m, dict) or m.get("isMeta"):
+            continue
+        if m.get("type") != "user" and m.get("role") not in ("user", "human"):
+            continue
+        content = (m.get("message") or {}).get("content", m.get("content", ""))
+        if isinstance(content, list):
+            content = " ".join(b.get("text", "") for b in content
+                               if isinstance(b, dict) and b.get("type") == "text")
+        text = " ".join(str(content).split())
+        if text and not text.startswith("<"):
+            texts.append(text[:200])
+    return texts[-limit:]
+
+
 @app.post("/api/sharing/{share_id}/apply")
 def apply_share(
     share_id: str,
@@ -306,15 +374,9 @@ def apply_share(
         except Exception:
             pass
         data = _json.loads(raw)
-        messages = data.get("messages", [])
-        # Last 5 human messages, truncated to 200 chars
-        human_msgs = [
-            m.get("content", "")[:200]
-            for m in messages
-            if m.get("role") == "human"
-        ][-5:]
+        human_msgs = _recent_user_messages(data)
     except Exception:
-        human_msgs = []
+        human_msgs = []  # e.g. encrypted bundle: no readable context
 
     from datetime import datetime
     now = datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
