@@ -60,6 +60,7 @@ def _clean(text: str) -> str:
 
 _NAMED_RE = re.compile(r'The user named this session "([^"\n]{1,200})"')
 _TAG_RE = re.compile(r"<[^>]{1,200}>")
+_COMMAND_RE = re.compile(r"<command-name>\s*([^<]{1,100}?)\s*</command-name>")
 
 
 def _entry_texts(entry: Dict) -> List[str]:
@@ -84,12 +85,13 @@ class SessionNameScanner:
 
     Priority: latest custom title (/rename) > latest AI title > latest summary >
     name quoted in a 'The user named this session "X"' reminder > first real
-    user prompt > first user text with tags stripped > first assistant text.
+    user prompt > first user text with tags stripped > first assistant text >
+    first slash command (e.g. "/exit") for sessions that only ran commands.
     """
 
     def __init__(self):
         self.custom = self.ai = self.summary = self.named = ""
-        self.first = self.stripped = self.assistant = ""
+        self.first = self.stripped = self.assistant = self.command = ""
 
     @staticmethod
     def wants(line: str) -> bool:
@@ -111,6 +113,10 @@ class SessionNameScanner:
                     m = _NAMED_RE.search(t)
                     if m:
                         self.named = m.group(1)
+                if not self.command:
+                    m = _COMMAND_RE.search(t)
+                    if m:
+                        self.command = m.group(1)
                 if entry.get("isMeta"):
                     continue
                 t = t.strip()
@@ -130,7 +136,7 @@ class SessionNameScanner:
 
     def name(self) -> str:
         for candidate in (self.custom, self.ai, self.summary, self.named,
-                          self.first, self.stripped, self.assistant):
+                          self.first, self.stripped, self.assistant, self.command):
             if candidate and str(candidate).strip():
                 return _clean(candidate)
         return ""
