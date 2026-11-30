@@ -2,7 +2,10 @@ services:
   sync-server:
     build: .
     ports:
-      - "8000:8000"
+      # Host bind address and port are configurable, e.g. in a .env file next to this file:
+      #   SYNC_BIND=127.0.0.1   (only local / behind a reverse proxy)
+      #   SYNC_PORT=8000
+      - "${SYNC_BIND:-0.0.0.0}:${SYNC_PORT:-8000}:8000"
     volumes:
       - sync-data:/data
     environment:
@@ -12,7 +15,10 @@ services:
       - SYNC_ADMIN_USER=${SYNC_ADMIN_USER:-}
       - SYNC_ADMIN_TOKEN=${SYNC_ADMIN_TOKEN:-}
       # Optional: set to enable git backup of all bundles
-      # - SYNC_GIT_BACKUP_REPO=git@github.com:sua-org/backup-repo.git
+      # - SYNC_GIT_BACKUP_REPO=git@github.com:your-org/backup-repo.git
+    # Resource limits (adjust to your host)
+    mem_limit: ${SYNC_MEM_LIMIT:-512m}
+    cpus: ${SYNC_CPUS:-1.0}
     restart: unless-stopped
 
 volumes:
