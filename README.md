@@ -6,7 +6,7 @@
 
 **Claude Context Sync** is a CLI tool that exports and imports Claude Code sessions between devices. It solves the problem of absolute path differences between machines using a smart path-transformation system.
 
-**Current version: 0.6.0**
+**Current version: 0.7.0** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
 
 **Features:**
 - Full session transfer: messages, file-history, and todos
@@ -21,12 +21,16 @@
 - Descriptive Git commit labels (project name + first prompt)
 - SHA256 integrity validation
 - Backwards-compatible with older bundles (v1.0.0)
-- **Automatic sync hooks** — SessionEnd/SessionStart integration with Claude Code (`hooks-install`)
+- **Automatic push hook** — pushes a session when it ends in Claude Code (`hooks-install`); pulling is always manual
 - **Optional AES-256-GCM encryption** — passphrase-based, no raw key files to manage (`--encrypt`)
 - **Structured logs** — `hook.log` for automatic sync, `--verbose` for manual commands
 - **Local bundle backup** — every push/pull saves a copy in `~/.claude-sync-git/backups/` for local rollback
 - **File watcher daemon** — auto-push on session change (`watch --daemon`)
 - **Session sharing** — share sessions with other users on the same server (`share` / `inbox`)
+- **Bulk push** — `sync-push --all-projects` pushes every changed session of every project (unchanged ones are skipped)
+- **Safe pull** — never overwrites a local session unless you explicitly choose to; or import the remote one **as a copy** under a new session ID
+- **Versions and deletion** — the server keeps the newest N versions per session; delete sessions or single versions from the dashboard, the extension or the CLI (`sync-delete`)
+- **Claude memory sync** — per-project `memory/` files travel with your pushes and are merged without overwriting
 - **Device and session names** — every push records which device it came from and a readable session name (your `/rename` title, Claude's auto title, or the first prompt); shown in `sync-list`, the pull picker, the VSCode extension and the server dashboard, in both Git and server mode
 
 > **Platform support:** Fully tested on Windows. Linux and macOS binaries available via the VSCode extension (bundled) and GitHub Actions releases.
@@ -37,25 +41,24 @@
 
 The easiest way to use Claude Context Sync is through the **VSCode extension** — no terminal required.
 
-[![Install on VSCode](https://img.shields.io/badge/VSCode-Install%20Extension-007ACC?logo=visualstudiocode)](https://marketplace.visualstudio.com/items?itemName=DaleuStudio.claude-context-sync)
+This fork's extension is **not on the Marketplace**: it is installed from a `.vsix` file (Extensions → `…` → *Install from VSIX…*). Its ID is `fefehun.claude-context-sync` ("Claude Context Sync (fefehun)"), so updates of the original `DaleuStudio.claude-context-sync` extension can't replace it. **Uninstall the original extension first** — both register the same commands. Settings (`claudeContextSync.*`) are shared, so existing settings are kept.
 
-**[→ Claude Context Sync on VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=DaleuStudio.claude-context-sync)**
-
-The extension includes the CLI bundled inside — no Python or pip installation needed. Just install the extension and it works.
+The extension includes the CLI bundled inside — no Python or pip installation needed.
 
 ### What the extension provides
 
 - **Local Sessions panel** — browse all your Claude Code sessions grouped by project
-- **Remote Bundles panel** — see all sessions stored in your Git repo or central server, with the source device and session name
-- **Push / Pull buttons** — sync sessions with one click directly from the sidebar
+- **Remote Bundles panel** — sessions stored on the central server or in your Git repo, labeled "device · session name"; group **by device** or by project, **filter** (name, device, project, ID) and **sort** (latest / name / size); delete a session or a single version
+- **Push / Pull buttons** — push one session, a whole project, or **Push All** (every changed session); pull never overwrites a local session unless you confirm — or choose **Import as copy**
+- **Hover** — the same labeled tooltip everywhere: Session name, Device (remote only), Project, Session ID, Modified
 - **Backup history** — view and restore previous backups of any session by date
-- **Auto Sync toggle** — start/stop the file watcher daemon from the sidebar
+- **Auto Sync toggle** — start/stop the file watcher daemon (pushes a session after it has been idle for 5 min, at most every 30 min per session; both configurable)
 - **Status bar** — shows "Auto Sync: ON / OFF" (clickable)
 - **Settings UI** — configure everything without touching the terminal, including `serverUrl`, `serverToken` and `deviceName` (the name sent with your pushes; empty = hostname)
 
 ### Quick start with the extension
 
-1. Install the extension from the Marketplace
+1. Install the `.vsix` (Extensions → `…` → *Install from VSIX…*), then reload the window
 2. Open VSCode and click the Claude Sync icon in the Activity Bar
 3. Open Settings (`Ctrl+,`) → search `claudeContextSync` → set **Default Repo** to your private Git repo URL
 4. Use the **↑ push** button to send a session, or **↓ pull** to receive one from another machine
@@ -329,9 +332,11 @@ Settings are read from the environment or from a `.env` file next to `docker-com
 | `SYNC_ADMIN_USER` | — | Name of the first admin, created on startup only while no users exist |
 | `SYNC_ADMIN_TOKEN` | — | Optional preset admin token (≥ 24 chars); if empty, a random one is printed once to the log |
 | `SYNC_GIT_BACKUP_REPO` | — | Optional Git repo; every uploaded bundle (and its metadata) is committed and pushed to `main` |
+| `SYNC_KEEP_VERSIONS` | `3` | Versions kept per session (older ones are deleted after each push; `0` = keep all) |
+| `SYNC_MAX_UPLOAD_MB` | `500` | Maximum bundle size; uploads are streamed to disk, so memory use stays small |
 | `SYNC_MEM_LIMIT` / `SYNC_CPUS` | `512m` / `1.0` | Container resource limits |
 
-All data (users, bundles, shares) lives in the `sync-data` Docker volume — back it up regularly.
+All data (users, bundles, shares, project memory) lives in the `sync-data` Docker volume — back it up regularly. On startup the server merges versions of the same session that ended up in different project folders (older clients sent encoded folder names) into one folder.
 
 #### 2. Create the first admin
 
@@ -352,7 +357,7 @@ Tokens are stored only as SHA-256 hashes and are **shown exactly once** — stor
 
 #### 3. Manage users
 
-- **Web dashboard:** `http://<server>:<port>/admin/` — log in with an admin token. Pages: Dashboard (storage stats), Users (create/delete; a new token is shown once), Sessions (all bundles with user, device, session name; filter by user or device), Shares (revoke).
+- **Web dashboard:** `http://<server>:<port>/admin/` — log in with an admin token. Pages: Dashboard (storage stats), Users (create/delete; a new token is shown once), **Sessions** (one row per session with expandable versions; search, filter by user/device, sort; delete a session or a single version), **Devices** (last sync, sessions, size and client version per device), Shares (revoke).
 - **Inside the container:**
   ```bash
   docker compose exec sync-server python -m server.manage create-user alice
@@ -385,13 +390,17 @@ claude-sync sync-list                      # verify
 
 The device name sent with each push is, in order: the `CLAUDE_SYNC_DEVICE` environment variable, the device configured with `config --set-current`, or the hostname.
 
-Automatic sync: `claude-sync hooks-install` (push on SessionEnd, pull on SessionStart) or `claude-sync watch --daemon` (push on every change).
+Pushing everything at once: `claude-sync sync-push --all-projects --compress` (only sessions changed since their last push; `--force-all` to push everything, `--project-dir NAME` for one project, `--with-subagents` to include subagent transcripts).
 
-VSCode extension: set `claudeContextSync.serverUrl`, `claudeContextSync.serverToken` and optionally `claudeContextSync.deviceName`. The Remote panel then lists sessions directly from the server.
+Automatic push: `claude-sync hooks-install` (push when a Claude session ends) or `claude-sync watch --daemon` (push after `--idle-minutes`, default 5, at most once per `--min-interval-minutes`, default 30, per session). There is **no automatic pull**: pull manually from the extension or with `claude-sync sync-pull` (`--no-overwrite` refuses if the session exists locally, `--as-copy` imports under a new session ID).
+
+VSCode extension: set `claudeContextSync.serverUrl`, `claudeContextSync.serverToken` and optionally `claudeContextSync.deviceName`, `includeSubagents`, `autoSyncIdleMinutes`, `autoSyncMinIntervalMinutes`. Changes apply immediately; clearing `serverUrl` switches back to Git mode.
+
+**Claude memory:** each push also uploads the project's `~/.claude/projects/<project>/memory/` files (server, or `_memory/<project>/` in the Git repo). After a pull, missing memory files are added; a file that differs keeps your local version and the remote one is saved next to it as `<name>.remote.md`.
 
 ### Compatibility
 
-Device and session name are optional metadata stored next to each bundle (`<bundle>.meta.json`, on the server and in the Git repo). The bundle format is unchanged: older clients keep working against a new server or a repo that contains metadata files (they simply don't show the names), and new clients work against older servers.
+Device, session name and client version are optional metadata stored next to each bundle (`<bundle>.meta.json`, on the server and in the Git repo). The bundle format is unchanged (subagent transcripts are an optional extra field): older clients keep working against a new server or a repo that contains metadata or memory files (they simply ignore them), and new clients work against older servers (memory sync is skipped).
 
 ---
 
@@ -709,7 +718,7 @@ In server mode each line shows `prefix  date  [device]  project  |  session name
 
 ### `claude-sync hooks-install`
 
-Install automatic sync hooks in Claude Code. After running this command, sessions are pushed automatically when you close a conversation and pulled when you open Claude Code.
+Install the automatic push hook in Claude Code. After running this command, a session is pushed automatically when you close the conversation. **There is no automatic pull** (the old SessionStart pull hook could overwrite local sessions and pull other projects' sessions); installing or uninstalling removes it if an older version added it.
 
 ```bash
 claude-sync hooks-install           # install (or show status if already installed)
@@ -718,7 +727,6 @@ claude-sync hooks-install --force   # update hooks to the current version
 
 This writes to `~/.claude/settings.json`:
 - **SessionEnd** → runs `sync-push --session $CLAUDE_SESSION_ID --auto`
-- **SessionStart** → runs `sync-pull --latest --auto`
 
 A backup is saved to `~/.claude/settings.json.bak` before any changes.
 
@@ -763,10 +771,10 @@ claude-sync watch                    # run in foreground
 claude-sync watch --daemon           # start background daemon
 claude-sync watch --status           # check if daemon is running
 claude-sync watch --stop             # stop the daemon
-claude-sync watch --debounce N       # debounce delay in seconds (default: 30)
+claude-sync watch --idle-minutes 5 --min-interval-minutes 30   # defaults
 ```
 
-The daemon monitors `~/.claude/projects/**/*.jsonl`. When a session file is modified, it waits for the debounce period to expire and then runs `sync-push --session {id} --auto --compress`. PID is saved at `~/.claude-context-sync/watch.pid`; log at `~/.claude-context-sync/logs/watch.log`.
+The daemon monitors `~/.claude/projects/*/*.jsonl`. A changed session is pushed once it has been idle for `--idle-minutes`, at most once per `--min-interval-minutes` per session, and only if it changed since its last push (`sync-push --if-changed`). Each push uploads the whole session, so big active sessions are not re-uploaded constantly. PID is saved at `~/.claude-context-sync/watch.pid`; log at `~/.claude-context-sync/logs/watch.log`.
 
 ---
 
@@ -1058,13 +1066,35 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 - [x] Docker support for the central server (Dockerfile + docker-compose.yml)
 - [x] Admin web dashboard at `/admin/` with session management and sharing overview
 
-### Unreleased
+### v0.7.0 (fork)
+- [x] Server: streamed uploads (`SYNC_MAX_UPLOAD_MB`), version retention (`SYNC_KEEP_VERSIONS`), one project folder per session (+ startup migration), delete session / version (owner and admin)
+- [x] Dashboard: sessions grouped with expandable versions, search, sort, delete; Devices page with client versions
+- [x] CLI: `sync-delete`, `sync-pull --as-copy`, `--with-subagents`, `server-url --clear`, client version in metadata
+- [x] Per-project Claude memory sync (merge without overwriting)
+- [x] Auto Sync: idle + minimum interval per session, skip unchanged; no automatic pull hook anymore
+- [x] CLI settings (`config`) persist in `~/.claude-context-sync/` (the bundled binary used to lose them)
+- [x] Extension: delete, import as copy, filter/sort, own identity `fefehun.claude-context-sync`
+- [x] Sharing context fixed; automated tests (pytest + extension unit tests)
+
+### v0.6.1 – 0.6.3 (fork)
 - [x] Device name and readable session name recorded on every push (Git and server mode), shown in `sync-list`, pull pickers, the VSCode extension and the admin dashboard (filter by user / device)
 - [x] VSCode extension: Remote panel works in server mode (lists directly from the server)
 - [x] Server: first-admin bootstrap (`SYNC_ADMIN_USER` / `SYNC_ADMIN_TOKEN`) and `python -m server.manage`
 - [x] Server security fix: client-supplied project / file / user names can no longer escape the data directory
 - [x] Server: Git backup now actually pushes; Docker image has git/ssh and a healthcheck; configurable bind address, port and resource limits
 - [x] Fix: `sync-list`, the Git pull picker and `sync-pull --all` crashed when the repo contained bundles
+
+---
+
+## Running the tests
+
+```bash
+python -m pytest tests -q                         # CLI (needs CLI + server requirements, pytest, git)
+cd claude-sync-server && python -m pytest tests -q # server (needs server requirements, pytest, httpx)
+cd vscode-extension && npm test                    # extension unit tests
+```
+
+The CLI tests run every command with a temporary `HOME` and start their own server on a free port — your real `~/.claude` is never touched.
 
 ---
 
