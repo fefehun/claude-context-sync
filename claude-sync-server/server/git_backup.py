@@ -13,6 +13,8 @@ from typing import Optional
 BACKUP_REPO_URL = os.environ.get("SYNC_GIT_BACKUP_REPO", "")
 BACKUP_REPO_DIR = Path(os.environ.get("SYNC_DATA_DIR", "/data")) / "git-backup"
 
+BACKUP_BRANCH = "main"
+
 _lock = threading.Lock()
 
 
@@ -27,10 +29,10 @@ def _get_repo():
 
     if not (BACKUP_REPO_DIR / ".git").exists():
         BACKUP_REPO_DIR.mkdir(parents=True, exist_ok=True)
-        repo = git.Repo.init(BACKUP_REPO_DIR)
+        repo = git.Repo.init(BACKUP_REPO_DIR, initial_branch=BACKUP_BRANCH)
         repo.create_remote("origin", BACKUP_REPO_URL)
         try:
-            repo.remotes.origin.pull("main")
+            repo.remotes.origin.pull(BACKUP_BRANCH)
         except Exception:
             pass
         return repo
@@ -69,7 +71,15 @@ def _do_backup(bundle_path: Path, username: str):
 
             repo.index.add(to_add)
             repo.index.commit(f"backup: {username}/{bundle_path.name}")
-            repo.remotes.origin.push()
+
+            # Integrate commits pushed meanwhile (fails harmlessly on an empty remote),
+            # then push explicitly to the backup branch. A plain `push()` failed with
+            # "no upstream branch", so backups were never pushed.
+            try:
+                repo.git.pull("--rebase", "origin", BACKUP_BRANCH)
+            except Exception:
+                pass
+            repo.git.push("-u", "origin", f"HEAD:{BACKUP_BRANCH}")
         except Exception as e:
             # Never crash the main server for a backup failure
             print(f"[git-backup] WARNING: {e}")
