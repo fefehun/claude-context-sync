@@ -117,10 +117,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // Always show remote bundles from local filesystem immediately (no git pull)
   remoteTree.loadLocal();
 
-  // Auto-refresh on window focus if enabled
+  // Auto-refresh on window focus if enabled — throttled, so switching windows
+  // doesn't constantly reload (and rescan hundreds of MB of session files)
+  const FOCUS_REFRESH_MIN_MS = 60_000;
+  let lastFocusRefresh = Date.now();
   context.subscriptions.push(
     vscode.window.onDidChangeWindowState(state => {
-      if (state.focused) {
+      if (state.focused && Date.now() - lastFocusRefresh >= FOCUS_REFRESH_MIN_MS) {
+        lastFocusRefresh = Date.now();
         const cfg = vscode.workspace.getConfiguration('claudeContextSync');
         if (cfg.get<boolean>('autoRefreshOnFocus', true)) {
           localTree.refresh();

@@ -393,11 +393,19 @@ class SessionExporter:
                 scanner = SessionNameScanner()
                 count = 0
                 first_prompt = ""
+                cwd = ""
                 with open(f, "r", encoding="utf-8", errors="replace") as fh:
                     for line in fh:
                         if not line.strip():
                             continue
                         count += 1
+                        if not cwd and '"cwd"' in line:
+                            try:
+                                value = json.loads(line).get("cwd")
+                                if isinstance(value, str) and value.strip():
+                                    cwd = value.strip()
+                            except Exception:
+                                pass
                         if not scanner.wants(line):
                             continue
                         try:
@@ -420,6 +428,9 @@ class SessionExporter:
                 name = scanner.name()
                 if name:
                     entry["sessionName"] = name
+                if cwd:
+                    # Readable project name = last folder of the session's working dir
+                    entry["projectName"] = cwd.replace("\\", "/").rstrip("/").split("/")[-1]
             except Exception:
                 pass
 

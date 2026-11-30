@@ -13,21 +13,33 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   // Map: sessionPrefix -> backups sorted newest-first
   private backupsByPrefix = new Map<string, LocalBackup[]>();
   private loading = false;
+  private loaded = false;
+  private inFlight = false;
 
   constructor(private runner: CliRunner) {}
 
+  /**
+   * Reload the session list. The current list stays visible while loading
+   * ("Loading…" only on the very first load); concurrent refreshes are coalesced.
+   */
   refresh(): void {
-    this.loading = true;
-    this._onDidChangeTreeData.fire();
-    this.loadSessions();
+    if (this.inFlight) { return; }
+    this.inFlight = true;
+    if (!this.loaded) {
+      this.loading = true;
+      this._onDidChangeTreeData.fire();
+    }
+    this.loadSessions().finally(() => { this.inFlight = false; });
   }
 
   private async loadSessions(): Promise<void> {
     const result = await this.runner.run(['list', '--limit', '200']);
     this.loading = false;
+    this.loaded = true;
     if (result.exitCode === 0) {
       this.sessions = parseListOutput(result.stdout);
-    } else {
+    } else if (!this.sessions.length) {
+      // Keep showing the previous list on a transient error; only clear if empty anyway
       this.sessions = [];
       // Don't show error on first load if there are genuinely no sessions yet
       const errText = (result.stderr || result.stdout).trim();

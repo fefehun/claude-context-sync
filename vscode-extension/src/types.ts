@@ -9,6 +9,7 @@ export interface SessionEntry {
   modified: string;
   projectDir: string;
   sessionName?: string; // readable name from the CLI "Name:" line (may be empty)
+  projectName?: string; // readable project name from the CLI "Project name:" line
 }
 
 export interface BundleVersion {

@@ -303,6 +303,8 @@ def list(project, limit):
             click.echo(f"  Modified: {modified}")
             if project_dir:
                 click.echo(f"  Project: {project_dir}")
+            if session.get('projectName'):
+                click.echo(f"  Project name: {session['projectName']}")
             click.echo()
 
         if len(sessions) >= limit:

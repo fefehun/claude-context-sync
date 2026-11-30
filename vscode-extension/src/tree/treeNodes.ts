@@ -14,8 +14,9 @@ export class ProjectNode extends vscode.TreeItem {
   readonly projectDir: string;
 
   constructor(projectDir: string, sessions: SessionEntry[]) {
-    const label = decodeProjectDir(projectDir);
+    const label = sessions.find(s => s.projectName)?.projectName || decodeProjectDir(projectDir);
     super(label, vscode.TreeItemCollapsibleState.Expanded);
+    this.id = `local:project:${projectDir}`;
     this.projectDir = projectDir;
     this.sessions = sessions;
     this.description = `${sessions.length} session${sessions.length !== 1 ? 's' : ''}`;
@@ -48,15 +49,15 @@ export class SessionNode extends vscode.TreeItem {
     super(name ? `${shortId}  — ${shorten(name, 60)}` : shortId, collapsible);
     this.sessionId = entry.sessionId;
     this.entry = entry;
+    this.id = `local:session:${entry.sessionId}`;
     this.description = formatDate(entry.modified);
-    const device = localDeviceName();
-    const md = new vscode.MarkdownString();
-    md.appendMarkdown(`**${escapeMd(name || shortId)}**\n\n`);
-    md.appendMarkdown(`Device: ${escapeMd(device)}  \n`);
-    md.appendMarkdown(`Project: ${escapeMd(decodeProjectDir(entry.projectDir))}  \n`);
-    md.appendMarkdown(`Session: \`${entry.sessionId}\`  \n`);
-    md.appendMarkdown(`Messages: ${entry.messageCount} · Modified: ${escapeMd(formatDate(entry.modified))}`);
-    this.tooltip = md;
+    this.tooltip = sessionTooltip({
+      sessionName: name,
+      project: entry.projectName || decodeProjectDir(entry.projectDir),
+      sessionId: entry.sessionId,
+      modified: formatDateTime(entry.modified),
+      extra: [['Messages', String(entry.messageCount)]]
+    });
     this.iconPath = new vscode.ThemeIcon('comment-discussion');
     this.contextValue = 'session';
   }
@@ -66,16 +67,45 @@ function escapeMd(text: string): string {
   return (text || '').replace(/[\\`*_{}\[\]()#+\-.!|<>]/g, '\\$&');
 }
 
+/** ISO timestamp → "DD/MM/YYYY HH:MM" (same format as Remote versions). */
+function formatDateTime(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(iso || '');
+  return m ? `${m[3]}/${m[2]}/${m[1]} ${m[4]}:${m[5]}` : (iso || '');
+}
+
+interface TooltipFields {
+  sessionName: string;
+  device?: string;       // Remote only — never passed for Local sessions
+  project: string;
+  sessionId: string;
+  modified: string;
+  extra?: [string, string][];  // e.g. Messages (Local), Versions / User (Remote)
+}
+
+/** One hover layout for Local and Remote sessions, with explicit labels. */
+function sessionTooltip(f: TooltipFields): vscode.MarkdownString {
+  const rows: [string, string][] = [['Session name', f.sessionName || '(no name)']];
+  if (f.device !== undefined) { rows.push(['Device', f.device || '(unknown device)']); }
+  rows.push(['Project', f.project || '(none)'], ['Session ID', f.sessionId], ['Modified', f.modified || '—']);
+  rows.push(...(f.extra ?? []));
+  const md = new vscode.MarkdownString();
+  md.appendMarkdown(rows.map(([k, v]) => `**${k}:** ${escapeMd(v)}`).join('  \n'));
+  return md;
+}
+
 // ─────────────────────────────────────────────
 // Remote tree nodes
 // ─────────────────────────────────────────────
 
 export class RemoteProjectNode extends vscode.TreeItem {
   readonly groups: BundleGroup[];
+  readonly idScope: string;
   readonly projectFolder: string;
 
-  constructor(projectFolder: string, groups: BundleGroup[]) {
+  constructor(projectFolder: string, groups: BundleGroup[], idScope: string = '') {
     super(projectFolder, vscode.TreeItemCollapsibleState.Expanded);
+    this.id = `remote:project:${idScope}:${projectFolder}`;
+    this.idScope = idScope;
     this.projectFolder = projectFolder;
     this.groups = groups;
     this.description = `${groups.length} session${groups.length !== 1 ? 's' : ''}`;
@@ -87,7 +117,7 @@ export class RemoteProjectNode extends vscode.TreeItem {
 export class RemoteSessionNode extends vscode.TreeItem {
   readonly group: BundleGroup;
 
-  constructor(group: BundleGroup) {
+  constructor(group: BundleGroup, idScope: string = '') {
     // Label: "device · session name" (fallbacks: name, first prompt, ID prefix)
     const name = group.sessionName || group.firstPrompt;
     const parts = [group.device, name ? shorten(name, 60) : ''].filter(Boolean);
@@ -97,15 +127,19 @@ export class RemoteSessionNode extends vscode.TreeItem {
       : vscode.TreeItemCollapsibleState.None;
     super(label, state);
     this.group = group;
+    this.id = `remote:session:${idScope}:${group.projectFolder}:${group.sessionPrefix}`;
     const when = group.versions[0]?.timestamp ?? '';
     this.description = `${group.sessionPrefix} · ${when}`;
-    const md = new vscode.MarkdownString();
-    md.appendMarkdown(`**${escapeMd(group.device || '(unknown device)')} · ${escapeMd(name || group.sessionPrefix)}**\n\n`);
-    md.appendMarkdown(`Project: ${escapeMd(group.projectFolder || '(none)')}  \n`);
-    md.appendMarkdown(`Session: \`${group.sessionId || group.sessionPrefix}\`  \n`);
-    if (group.username) { md.appendMarkdown(`User: ${escapeMd(group.username)}  \n`); }
-    md.appendMarkdown(`${group.versions.length} version${group.versions.length !== 1 ? 's' : ''}, latest ${escapeMd(when)}`);
-    this.tooltip = md;
+    const extra: [string, string][] = [['Versions', String(group.versions.length)]];
+    if (group.username) { extra.push(['User', group.username]); }
+    this.tooltip = sessionTooltip({
+      sessionName: name,
+      device: group.device || '',
+      project: group.projectFolder,
+      sessionId: group.sessionId || group.sessionPrefix,
+      modified: when,
+      extra
+    });
     this.iconPath = new vscode.ThemeIcon('cloud');
     this.contextValue = 'remoteSession';
   }
@@ -117,6 +151,7 @@ export class RemoteDeviceNode extends vscode.TreeItem {
 
   constructor(device: string, groups: BundleGroup[]) {
     super(device || '(unknown device)', vscode.TreeItemCollapsibleState.Expanded);
+    this.id = `remote:device:${device}`;
     this.device = device;
     this.groups = groups;
     this.description = `${groups.length} session${groups.length !== 1 ? 's' : ''}`;
@@ -143,6 +178,7 @@ export class RemoteVersionNode extends vscode.TreeItem {
   constructor(version: BundleVersion, sessionPrefix: string) {
     const label = `[${version.letter}] ${version.timestamp}${version.isLatest ? '  ← latest' : ''}`;
     super(label, vscode.TreeItemCollapsibleState.None);
+    this.id = `remote:version:${version.filename}`;
     this.version = version;
     this.sessionPrefix = sessionPrefix;
     this.description = version.device ? `${version.device} · ${version.filename}` : version.filename;
@@ -162,6 +198,7 @@ export class BackupProjectNode extends vscode.TreeItem {
 
   constructor(projectFolder: string, backups: LocalBackup[]) {
     super(projectFolder, vscode.TreeItemCollapsibleState.Collapsed);
+    this.id = `local:backup-project:${backups[0]?.sessionPrefix ?? ''}:${projectFolder}`;
     this.projectFolder = projectFolder;
     this.backups = backups;
     this.description = `${backups.length} backup${backups.length !== 1 ? 's' : ''}`;
@@ -177,6 +214,7 @@ export class BackupNode extends vscode.TreeItem {
   constructor(backup: LocalBackup, isActive: boolean) {
     const label = backup.timestampDisplay;
     super(label, vscode.TreeItemCollapsibleState.None);
+    this.id = `local:backup:${backup.fullPath}`;
     this.backup = backup;
     this.isActive = isActive;
     this.description = isActive ? '← em uso' : backup.sessionPrefix;

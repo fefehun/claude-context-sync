@@ -16,6 +16,7 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   private loading = false;
   private loaded = false;
   private lastError = '';
+  private inFlight = false;
   private groupBy: RemoteGroupBy = 'project';
 
   constructor(private runner: CliRunner) {}
@@ -51,11 +52,19 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   }
 
   /** Pull from remote then reload. Called when user clicks refresh. */
+  /**
+   * Reload from the server / git folder. The current list stays visible while
+   * loading ("Fetching…" only on the very first load), and concurrent
+   * refreshes are coalesced.
+   */
   refresh(): void {
-    this.loading = true;
-    this.loaded = false;
-    this._onDidChangeTreeData.fire();
-    this.loadRemote();
+    if (this.inFlight) { return; }
+    this.inFlight = true;
+    if (!this.loaded) {
+      this.loading = true;
+      this._onDidChangeTreeData.fire();
+    }
+    this.loadRemote().finally(() => { this.inFlight = false; });
   }
 
   private async loadRemote(): Promise<void> {
@@ -136,11 +145,11 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     }
 
     if (element instanceof RemoteDeviceNode) {
-      return this.buildProjectNodes(element.groups);
+      return this.buildProjectNodes(element.groups, `dev:${element.device}`);
     }
 
     if (element instanceof RemoteProjectNode) {
-      return element.groups.map(g => new RemoteSessionNode(g));
+      return element.groups.map(g => new RemoteSessionNode(g, element.idScope));
     }
 
     if (element instanceof RemoteSessionNode) {
@@ -163,7 +172,7 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       .map(([device, groups]) => new RemoteDeviceNode(device, groups));
   }
 
-  private buildProjectNodes(source: BundleGroup[]): RemoteProjectNode[] {
+  private buildProjectNodes(source: BundleGroup[], idScope: string = 'all'): RemoteProjectNode[] {
     const map = new Map<string, BundleGroup[]>();
     for (const g of source) {
       const key = g.projectFolder || '(root)';
@@ -173,7 +182,7 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
 
     const nodes: RemoteProjectNode[] = [];
     for (const [folder, groups] of map) {
-      nodes.push(new RemoteProjectNode(folder, groups));
+      nodes.push(new RemoteProjectNode(folder, groups, idScope));
     }
     return nodes;
   }
