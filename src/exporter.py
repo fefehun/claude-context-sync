@@ -92,20 +92,21 @@ class SessionExporter:
             List of parsed message dicts
         """
         messages = []
-        lines = file_path.read_text(encoding='utf-8').splitlines()
+        # Stream line by line: session files can be hundreds of MB, and holding
+        # the whole text plus its split lines would double the memory peak.
+        with open(file_path, 'r', encoding='utf-8') as fh:
+            if show_progress and TQDM_AVAILABLE:
+                iterator = tqdm(fh, desc="Reading messages", unit="msg")
+            else:
+                iterator = fh
 
-        if show_progress and TQDM_AVAILABLE:
-            iterator = tqdm(lines, desc="Reading messages", unit="msg")
-        else:
-            iterator = lines
-
-        for line in iterator:
-            line = line.strip()
-            if line:
-                try:
-                    messages.append(json.loads(line))
-                except json.JSONDecodeError as e:
-                    print(f"Warning: Failed to parse line: {e}")
+            for line in iterator:
+                line = line.strip()
+                if line:
+                    try:
+                        messages.append(json.loads(line))
+                    except json.JSONDecodeError as e:
+                        print(f"Warning: Failed to parse line: {e}")
 
         return messages
 
@@ -211,8 +212,14 @@ class SessionExporter:
         Returns:
             SHA256 hash as a hex string
         """
-        json_str = json.dumps(data, sort_keys=True, ensure_ascii=False)
-        return hashlib.sha256(json_str.encode('utf-8')).hexdigest()
+        # Hash the JSON incrementally: identical bytes to
+        # json.dumps(data, sort_keys=True, ensure_ascii=False), without building
+        # one huge string (big sessions would need several hundred MB extra).
+        h = hashlib.sha256()
+        encoder = json.JSONEncoder(sort_keys=True, ensure_ascii=False)
+        for chunk in encoder.iterencode(data):
+            h.update(chunk.encode('utf-8'))
+        return h.hexdigest()
 
     def export_session(self, session_id: str, output_path: str, compress: bool = False) -> bool:
         """
@@ -378,17 +385,26 @@ class SessionExporter:
             except Exception:
                 pass
 
-            # Try to read first prompt and message count from the file
+            # Read first prompt, message count and a readable session name in one
+            # streaming pass (session files can be hundreds of MB, so avoid
+            # loading them whole or json-parsing every line).
             try:
-                lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+                from .session_meta import SessionNameScanner
+                scanner = SessionNameScanner()
                 count = 0
                 first_prompt = ""
-                for line in lines:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        msg = json.loads(line)
+                with open(f, "r", encoding="utf-8", errors="replace") as fh:
+                    for line in fh:
+                        if not line.strip():
+                            continue
+                        count += 1
+                        if not scanner.wants(line):
+                            continue
+                        try:
+                            msg = json.loads(line)
+                        except Exception:
+                            continue
+                        scanner.feed(msg)
                         if msg.get("type") == "user" and not first_prompt:
                             content = msg.get("message", {}).get("content", "")
                             if isinstance(content, str):
@@ -398,12 +414,12 @@ class SessionExporter:
                                     if isinstance(block, dict) and block.get("type") == "text":
                                         first_prompt = block.get("text", "")[:200]
                                         break
-                        count += 1
-                    except Exception:
-                        pass
                 entry["messageCount"] = count
                 if first_prompt:
                     entry["firstPrompt"] = first_prompt
+                name = scanner.name()
+                if name:
+                    entry["sessionName"] = name
             except Exception:
                 pass
 

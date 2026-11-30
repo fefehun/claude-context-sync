@@ -11,10 +11,11 @@ field is optional for readers.
 
 import json
 import os
+import re
 import socket
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 META_SCHEMA_VERSION = 1
 META_SUFFIX = ".meta.json"
@@ -57,59 +58,118 @@ def _clean(text: str) -> str:
     return text
 
 
-def _first_prompt_text(entry: Dict) -> str:
-    """Extract the user's typed text from a 'user' JSONL entry, skipping wrappers."""
-    if entry.get("isMeta"):
-        return ""
+_NAMED_RE = re.compile(r'The user named this session "([^"\n]{1,200})"')
+_TAG_RE = re.compile(r"<[^>]{1,200}>")
+
+
+def _entry_texts(entry: Dict) -> List[str]:
     content = entry.get("message", {}).get("content", "")
-    texts = []
     if isinstance(content, str):
-        texts = [content]
-    elif isinstance(content, list):
-        texts = [b.get("text", "") for b in content
-                 if isinstance(b, dict) and b.get("type") == "text"]
-    for t in texts:
-        t = t.strip()
-        # Skip tool results, slash-command wrappers, IDE/system reminders etc.
-        if t and not t.startswith("<"):
-            return t
-    return ""
+        return [content]
+    if isinstance(content, list):
+        return [b.get("text", "") for b in content
+                if isinstance(b, dict) and b.get("type") == "text"]
+    return []
+
+
+def _strip_tags(text: str) -> str:
+    """Remove <tag>...</tag> wrapper blocks (system reminders, command caveats, IDE notes)."""
+    text = re.sub(r"<([A-Za-z0-9_-]{1,60})[^>]*>.*?</\1>", " ", text, flags=re.S)
+    return _TAG_RE.sub(" ", text).strip()
+
+
+class SessionNameScanner:
+    """
+    Single-pass collector for a readable session name; feed it parsed JSONL entries.
+
+    Priority: latest custom title (/rename) > latest AI title > latest summary >
+    name quoted in a 'The user named this session "X"' reminder > first real
+    user prompt > first user text with tags stripped > first assistant text.
+    """
+
+    def __init__(self):
+        self.custom = self.ai = self.summary = self.named = ""
+        self.first = self.stripped = self.assistant = ""
+
+    @staticmethod
+    def wants(line: str) -> bool:
+        """Cheap pre-filter on the raw line before json.loads."""
+        return ('"custom-title"' in line or '"ai-title"' in line or '"summary"' in line
+                or '"user"' in line or '"assistant"' in line)
+
+    def feed(self, entry: Dict) -> None:
+        kind = entry.get("type")
+        if kind == "custom-title" and entry.get("customTitle"):
+            self.custom = entry["customTitle"]
+        elif kind == "ai-title" and entry.get("aiTitle"):
+            self.ai = entry["aiTitle"]
+        elif kind == "summary" and entry.get("summary"):
+            self.summary = entry["summary"]
+        elif kind == "user" and not (self.first and self.named):
+            for t in _entry_texts(entry):
+                if not self.named:
+                    m = _NAMED_RE.search(t)
+                    if m:
+                        self.named = m.group(1)
+                if entry.get("isMeta"):
+                    continue
+                t = t.strip()
+                if not t:
+                    continue
+                if not self.first and not t.startswith("<"):
+                    self.first = t
+                elif not self.stripped:
+                    cleaned = _strip_tags(t)
+                    if cleaned:
+                        self.stripped = cleaned
+        elif kind == "assistant" and not self.assistant:
+            for t in _entry_texts(entry):
+                if t.strip():
+                    self.assistant = t.strip()
+                    break
+
+    def name(self) -> str:
+        for candidate in (self.custom, self.ai, self.summary, self.named,
+                          self.first, self.stripped, self.assistant):
+            if candidate and str(candidate).strip():
+                return _clean(candidate)
+        return ""
 
 
 def derive_session_name(jsonl_path: Path) -> str:
-    """
-    Derive a readable session name from a Claude Code session JSONL file.
-
-    Priority: the latest custom title (/rename), the latest AI-generated title,
-    the latest summary, then the first user prompt. Returns "" if none found.
-    """
-    custom = ai = summary = first = ""
+    """Derive a readable session name from a Claude Code session JSONL file ("" if none)."""
+    scanner = SessionNameScanner()
     try:
         with open(jsonl_path, "r", encoding="utf-8", errors="replace") as f:
             for line in f:
-                # Cheap pre-filter: only parse lines that can contain what we need
-                if '"custom-title"' in line or '"ai-title"' in line or '"summary"' in line:
-                    pass
-                elif first or '"user"' not in line:
+                if not scanner.wants(line):
                     continue
                 try:
-                    entry = json.loads(line)
+                    scanner.feed(json.loads(line))
                 except Exception:
                     continue
-                kind = entry.get("type")
-                if kind == "custom-title" and entry.get("customTitle"):
-                    custom = entry["customTitle"]
-                elif kind == "ai-title" and entry.get("aiTitle"):
-                    ai = entry["aiTitle"]
-                elif kind == "summary" and entry.get("summary"):
-                    summary = entry["summary"]
-                elif kind == "user" and not first:
-                    first = _first_prompt_text(entry)
     except OSError:
         return ""
-    for candidate in (custom, ai, summary, first):
-        if candidate and str(candidate).strip():
-            return _clean(candidate)
+    return scanner.name()
+
+
+def find_session_cwd(jsonl_path: Path, max_lines: int = 200) -> str:
+    """Return the working directory recorded in the session ("" if not found early on)."""
+    try:
+        with open(jsonl_path, "r", encoding="utf-8", errors="replace") as f:
+            for i, line in enumerate(f):
+                if i >= max_lines:
+                    break
+                if '"cwd"' not in line:
+                    continue
+                try:
+                    cwd = json.loads(line).get("cwd")
+                except Exception:
+                    continue
+                if isinstance(cwd, str) and cwd.strip():
+                    return cwd.strip()
+    except OSError:
+        pass
     return ""
 
 

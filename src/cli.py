@@ -32,6 +32,7 @@ from .importer import SessionImporter
 from .git_sync import GitSync, sanitize_project_name
 from .hooks import HooksManager
 from . import logger
+from . import __version__
 
 
 def _resolve_repo(repo_option: Optional[str]) -> str:
@@ -210,7 +211,7 @@ def _extract_project_from_bundle(bundle_path: str) -> str:
 # ---------------------------------------------------------------------------
 
 @click.group()
-@click.version_option(version="0.5.1")
+@click.version_option(version=__version__)
 def cli():
     """Claude Context Sync - Transfer Claude Code sessions between devices"""
     pass
@@ -289,10 +290,13 @@ def list(project, limit):
             modified = session.get('modified', '')
             project_dir = session.get('_projectDir', '')
 
+            first_prompt = " ".join(first_prompt.split())
             if len(first_prompt) > 60:
                 first_prompt = first_prompt[:57] + "..."
 
             click.echo(f"Session ID: {session_id}")
+            if session.get('sessionName'):
+                click.echo(f"  Name: {session['sessionName']}")
             click.echo(f"  First prompt: {first_prompt}")
             click.echo(f"  Messages: {message_count}")
             click.echo(f"  Created: {created}")
@@ -575,6 +579,73 @@ def token_cmd(save_token, show, create_user, admin):
     click.echo("Use --save, --show, or --create-user. See --help.")
 
 
+def _project_name_from_session(exporter, project_dir: Path, session_id: str) -> str:
+    """
+    Readable project name for a session without sessions-index metadata:
+    the last folder of the session's recorded cwd, else the decoded dir name.
+    """
+    from .session_meta import find_session_cwd
+    cwd = find_session_cwd(Path(project_dir) / f"{session_id}.jsonl")
+    if cwd:
+        name = cwd.replace("\\", "/").rstrip("/").split("/")[-1]
+        if name:
+            return name
+    return exporter._decode_project_name(Path(project_dir).name)
+
+
+# --- Push state: lets bulk pushes skip sessions unchanged since their last push ---
+
+def _push_state_file() -> Path:
+    return Path.home() / ".claude-context-sync" / "push-state.json"
+
+
+def _push_target() -> str:
+    """Identify where pushes go (server URL or git repo), so a new target re-pushes everything."""
+    from .server_client import get_server_url
+    url = get_server_url()
+    if url:
+        return f"server:{url}"
+    try:
+        return f"git:{_resolve_repo(None)}"
+    except Exception:
+        return "git:"
+
+
+def _load_push_state() -> dict:
+    import json as _json
+    try:
+        data = _json.loads(_push_state_file().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _session_fingerprint(jsonl: Path) -> dict:
+    st = jsonl.stat()
+    return {"mtime": st.st_mtime, "size": st.st_size}
+
+
+def _record_push(session_id: str, project_dir: Optional[Path]) -> None:
+    """Remember the session file's size/mtime after a successful push (best effort)."""
+    import json as _json
+    from datetime import datetime as _dt
+    if not project_dir:
+        return
+    try:
+        jsonl = Path(project_dir) / f"{session_id}.jsonl"
+        state = _load_push_state()
+        entry = _session_fingerprint(jsonl)
+        entry["pushed_at"] = _dt.now().isoformat(timespec="seconds")
+        state.setdefault(_push_target(), {})[session_id] = entry
+        f = _push_state_file()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(_json.dumps(state, indent=1), encoding="utf-8")
+        tmp.replace(f)
+    except Exception:
+        pass
+
+
 def _push_single(session_id: str, resolved_repo: str, compress: bool, encrypt: bool,
                  auto: bool = False, verbose: bool = False) -> str:
     """
@@ -599,9 +670,9 @@ def _push_single(session_id: str, resolved_repo: str, compress: bool, encrypt: b
         project_path_meta = (meta or {}).get('projectPath') or (meta or {}).get('fullPath', '')
         if project_path_meta:
             clean = project_path_meta.replace('${PROJECTS}/', '').replace('${HOME}/', '')
-            project_name = Path(clean).name or exporter._decode_project_name(project_dir.name)
+            project_name = Path(clean).name or _project_name_from_session(exporter, project_dir, session_id)
         else:
-            project_name = exporter._decode_project_name(project_dir.name)
+            project_name = _project_name_from_session(exporter, project_dir, session_id)
         first_prompt = (meta or {}).get('firstPrompt', '')[:50]
         if not first_prompt:
             for s in exporter._scan_jsonl_sessions(project_dir):
@@ -659,7 +730,71 @@ def _push_single(session_id: str, resolved_repo: str, compress: bool, encrypt: b
     except Exception:
         pass
 
+    _record_push(session_id, project_dir)
     return dest
+
+
+def _push_all_projects(repo, compress: bool, encrypt: bool, verbose: bool,
+                       only_project_dir: Optional[str], force_all: bool) -> None:
+    """Push the sessions of all projects; continue on errors and print a summary."""
+    from .server_client import get_server_url as _get_server_url
+    server_url = _get_server_url()
+    try:
+        resolved_repo = None if server_url else _resolve_repo(repo)
+    except Exception as e:
+        click.echo(f"[ERROR] {e}", err=True)
+        raise click.Abort()
+
+    projects_dir = Path.home() / ".claude" / "projects"
+    if not projects_dir.exists():
+        click.echo("[ERROR] No Claude projects directory found (~/.claude/projects).", err=True)
+        raise click.Abort()
+
+    candidates = []
+    for project_dir in sorted(p for p in projects_dir.iterdir() if p.is_dir()):
+        if only_project_dir and project_dir.name != only_project_dir:
+            continue
+        for jsonl in project_dir.glob("*.jsonl"):
+            if jsonl.is_file():
+                candidates.append((project_dir, jsonl))
+    if not candidates:
+        click.echo("[ERROR] No sessions found" + (f" in project '{only_project_dir}'." if only_project_dir else "."), err=True)
+        raise click.Abort()
+
+    state = {} if force_all else _load_push_state().get(_push_target(), {})
+    todo, unchanged = [], 0
+    for project_dir, jsonl in candidates:
+        sid = jsonl.stem
+        prev = state.get(sid)
+        try:
+            fp = _session_fingerprint(jsonl)
+        except OSError:
+            continue
+        if prev and prev.get("size") == fp["size"] and prev.get("mtime") == fp["mtime"]:
+            unchanged += 1
+            continue
+        todo.append((project_dir, jsonl, fp["size"]))
+    todo.sort(key=lambda t: t[2])  # small sessions first
+
+    target = server_url or resolved_repo
+    click.echo(f"Pushing {len(todo)} session(s) to {target}"
+               + (f" ({unchanged} unchanged, skipped)" if unchanged else "") + "\n")
+
+    ok, failed = 0, []
+    for i, (project_dir, jsonl, size) in enumerate(todo, 1):
+        sid = jsonl.stem
+        click.echo(f"[{i}/{len(todo)}] {sid[:8]}  {project_dir.name}  ({size / 1048576:.1f} MB)")
+        try:
+            _push_single(sid, resolved_repo, compress, encrypt, auto=False, verbose=verbose)
+            ok += 1
+        except Exception as e:
+            click.echo(f"  [ERROR] {sid[:8]}: {e}", err=True)
+            failed.append(sid)
+
+    click.echo(f"\n[SUMMARY] pushed: {ok}, unchanged: {unchanged}, failed: {len(failed)}")
+    if failed:
+        click.echo("  failed: " + ", ".join(f[:8] for f in failed), err=True)
+        sys.exit(1)
 
 
 @cli.command('sync-push')
@@ -672,7 +807,14 @@ def _push_single(session_id: str, resolved_repo: str, compress: bool, encrypt: b
 @click.option('--auto', is_flag=True, default=False, help='Non-interactive mode for hooks: no prompts, errors go to log file')
 @click.option('--verbose', is_flag=True, default=False, help='Write detailed output to ~/.claude-context-sync/logs/app.log')
 @click.option('--all', 'push_all', is_flag=True, default=False, help='Push all sessions from the current project directory')
-def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, verbose, push_all):
+@click.option('--all-projects', 'push_all_projects', is_flag=True, default=False,
+              help='Push sessions of ALL projects (only sessions changed since their last push, unless --force-all)')
+@click.option('--project-dir', 'only_project_dir', default=None,
+              help='With --all-projects: only this Claude project folder (as shown by `list` under "Project:")')
+@click.option('--force-all', is_flag=True, default=False,
+              help='With --all-projects: also push sessions that are unchanged since their last push')
+def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, verbose, push_all,
+              push_all_projects, only_project_dir, force_all):
     """Export session and push to Git repository.
 
     If SESSION_ID is omitted, lists sessions in the current project directory
@@ -703,6 +845,11 @@ def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, ve
         else:
             click.echo(f"[ERROR] {message}", err=True)
             raise click.Abort()
+
+    # --all-projects: push every (changed) session of every project
+    if push_all_projects:
+        _push_all_projects(repo, compress, encrypt, verbose, only_project_dir, force_all)
+        return
 
     # --all: push every session in the current project directory
     if push_all:
@@ -792,9 +939,9 @@ def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, ve
             project_path_meta = (meta or {}).get('projectPath') or (meta or {}).get('fullPath', '')
             if project_path_meta:
                 clean = project_path_meta.replace('${PROJECTS}/', '').replace('${HOME}/', '')
-                project_name = Path(clean).name or exporter._decode_project_name(project_dir.name)
+                project_name = Path(clean).name or _project_name_from_session(exporter, project_dir, session_id)
             else:
-                project_name = exporter._decode_project_name(project_dir.name)
+                project_name = _project_name_from_session(exporter, project_dir, session_id)
             first_prompt = (meta or {}).get('firstPrompt', '')[:50]
             if not first_prompt:
                 # Try scanning file for first prompt if not in index
@@ -879,8 +1026,14 @@ def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, ve
         except Exception:
             pass
 
+        _record_push(session_id, project_dir)
+
         if auto:
             logger.log_hook("sync-push", session_id, "OK")
+        elif _server_url:
+            click.echo(f"[OK] Bundle uploaded to server: {Path(dest).name}")
+            click.echo(f"\n[SUCCESS] Session synced to the server successfully!")
+            click.echo(f"\nOn another device, run:")
         else:
             click.echo(f"[OK] Bundle pushed to repository: {Path(dest).name}")
             click.echo(f"\n[SUCCESS] Session synced to Git successfully!")

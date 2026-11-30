@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
     name="claude-context-sync",
-    version="0.5.2",
+    version="0.6.2",
     packages=find_packages(),
     include_package_data=True,
     install_requires=[
@@ -11,6 +11,7 @@ setup(
         "tqdm>=4.65.0",
         "cryptography>=41.0.0",
         "watchdog>=3.0.0",
+        "requests>=2.28.0",  # needed for central server mode
     ],
     entry_points={
         "console_scripts": [
