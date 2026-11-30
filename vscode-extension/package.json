@@ -314,6 +314,7 @@
   },
   "scripts": {
     "compile": "tsc -p ./",
+    "test": "tsc -p ./ && node out/test/run.js",
     "watch": "tsc -watch -p ./",
     "package": "vsce package"
   },
