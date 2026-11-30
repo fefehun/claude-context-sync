@@ -18,6 +18,7 @@ Available commands:
 - watch: File watcher daemon — auto-push sessions when .jsonl files change
 """
 
+import builtins
 import re
 import sys
 import click
@@ -95,7 +96,8 @@ def _group_bundles(bundles: list, labels: dict) -> list:
         ...
     ]
     """
-    groups: dict = defaultdict(list)
+    # builtins.list: the `list` click command below shadows the builtin in this module
+    groups: dict = defaultdict(builtins.list)
     for b in bundles:
         groups[b["session_id_prefix"]].append(b)
 
@@ -990,7 +992,7 @@ def sync_pull(session_id_prefix, repo, force, project_path, latest, auto, verbos
 
             # Group by session prefix and pick the latest (highest timestamp) of each
             from collections import defaultdict as _dd
-            groups: dict = _dd(list)
+            groups: dict = _dd(builtins.list)
             for b in bundles:
                 groups[b["session_id_prefix"]].append(b)
 
