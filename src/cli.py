@@ -512,7 +512,8 @@ def repo(url):
 
 @cli.command('server-url')
 @click.argument('url', required=False, default=None)
-def server_url(url):
+@click.option('--clear', is_flag=True, default=False, help='Remove the server URL (back to Git mode; token kept)')
+def server_url(url, clear):
     """Set or show the central sync server URL.
 
     Without arguments, shows the currently configured server URL.
@@ -521,7 +522,11 @@ def server_url(url):
     When a server URL is configured, sync-push/pull/list use HTTP
     instead of Git. Git remains as fallback.
     """
-    from .server_client import get_server_url, set_server_url
+    from .server_client import get_server_url, set_server_url, clear_server_url
+    if clear:
+        clear_server_url()
+        click.echo("[OK] Server URL removed — using Git mode")
+        return
     if url:
         set_server_url(url)
         click.echo(f"[OK] Server URL set to: {url}")
@@ -595,6 +600,87 @@ def _project_name_from_session(exporter, project_dir: Path, session_id: str) -> 
     return exporter._decode_project_name(Path(project_dir).name)
 
 
+# --- Per-project Claude memory (~/.claude/projects/<dir>/memory/) -----------------
+
+MAX_MEMORY_FILE = 1024 * 1024
+
+
+def _read_local_memory(project_dir: Path) -> dict:
+    mem = Path(project_dir) / "memory"
+    files = {}
+    if mem.is_dir():
+        for f in sorted(mem.iterdir()):
+            if f.is_file() and not f.name.startswith(".") and ".remote." not in f.name \
+                    and f.stat().st_size <= MAX_MEMORY_FILE:
+                files[f.name] = f.read_text(encoding="utf-8", errors="replace")
+    return files
+
+
+_memory_synced: set = set()
+
+
+def _sync_memory_up(project_dir: Optional[Path], project_name: str, resolved_repo: Optional[str]) -> int:
+    """Upload a project's memory files once per run (best effort; never fails the push)."""
+    if not project_dir or not project_name or str(project_dir) in _memory_synced:
+        return 0
+    _memory_synced.add(str(project_dir))
+    try:
+        files = _read_local_memory(project_dir)
+        if not files:
+            return 0
+        from .server_client import get_server_url, push_memory
+        if get_server_url():
+            push_memory(project_name, files)
+        else:
+            GitSync(repo_url=resolved_repo or _resolve_repo(None)).push_memory(project_name, files)
+        logger.log_app(f"Memory synced up: {project_name} ({len(files)} file(s))")
+        return len(files)
+    except Exception as e:
+        logger.log_app(f"Memory sync up skipped for {project_name}: {e}")
+        return 0
+
+
+def _sync_memory_down(project_dir: Optional[Path], project_name: str, resolved_repo: Optional[str] = None) -> None:
+    """
+    Merge remote memory into the local project WITHOUT overwriting: missing files
+    are added; a differing file keeps the local version and the remote one is
+    saved next to it as <name>.remote<ext>.
+    """
+    if not project_dir or not project_name:
+        return
+    try:
+        from .server_client import get_server_url, get_memory
+        if get_server_url():
+            remote = get_memory(project_name)
+        else:
+            remote = GitSync(repo_url=resolved_repo or _resolve_repo(None)).get_memory(project_name)
+    except Exception as e:
+        logger.log_app(f"Memory sync down skipped for {project_name}: {e}")
+        return
+    if not remote:
+        return
+    mem = Path(project_dir) / "memory"
+    mem.mkdir(parents=True, exist_ok=True)
+    added, conflicts = 0, []
+    for name, content in remote.items():
+        if "/" in name or "\\" in name or name.startswith("."):
+            continue
+        local = mem / name
+        if not local.exists():
+            local.write_text(content, encoding="utf-8")
+            added += 1
+        elif local.read_text(encoding="utf-8", errors="replace") != content:
+            stem, dot, ext = name.rpartition(".")
+            alt = mem / (f"{stem}.remote.{ext}" if dot else f"{name}.remote")
+            alt.write_text(content, encoding="utf-8")
+            conflicts.append(alt.name)
+    if added:
+        click.echo(f"[OK] Memory: added {added} file(s) from the remote project memory")
+    if conflicts:
+        click.echo(f"[!!] Memory: {len(conflicts)} file(s) differ — remote version saved next to yours: "
+                   + ", ".join(conflicts))
+
+
 # --- Push state: lets bulk pushes skip sessions unchanged since their last push ---
 
 def _push_state_file() -> Path:
@@ -662,7 +748,7 @@ def _record_push(session_id: str, project_dir: Optional[Path]) -> None:
 
 
 def _push_single(session_id: str, resolved_repo: str, compress: bool, encrypt: bool,
-                 auto: bool = False, verbose: bool = False) -> str:
+                 auto: bool = False, verbose: bool = False, with_subagents: bool = False) -> str:
     """
     Push a single session to the git repo. Returns the destination bundle path.
     Raises on failure. Extracted so --all can reuse it.
@@ -698,7 +784,7 @@ def _push_single(session_id: str, resolved_repo: str, compress: bool, encrypt: b
 
     if not auto:
         click.echo(f"  Exporting {session_id[:8]}  {project_name}...")
-    exporter.export_session(session_id, output, compress=compress)
+    exporter.export_session(session_id, output, compress=compress, include_subagents=with_subagents)
 
     final_output = output
     if compress and not output.endswith('.gz'):
@@ -746,11 +832,13 @@ def _push_single(session_id: str, resolved_repo: str, compress: bool, encrypt: b
         pass
 
     _record_push(session_id, project_dir)
+    _sync_memory_up(project_dir, project_name, resolved_repo)
     return dest
 
 
 def _push_all_projects(repo, compress: bool, encrypt: bool, verbose: bool,
-                       only_project_dir: Optional[str], force_all: bool) -> None:
+                       only_project_dir: Optional[str], force_all: bool,
+                       with_subagents: bool = False) -> None:
     """Push the sessions of all projects; continue on errors and print a summary."""
     from .server_client import get_server_url as _get_server_url
     server_url = _get_server_url()
@@ -800,7 +888,8 @@ def _push_all_projects(repo, compress: bool, encrypt: bool, verbose: bool,
         sid = jsonl.stem
         click.echo(f"[{i}/{len(todo)}] {sid[:8]}  {project_dir.name}  ({size / 1048576:.1f} MB)")
         try:
-            _push_single(sid, resolved_repo, compress, encrypt, auto=False, verbose=verbose)
+            _push_single(sid, resolved_repo, compress, encrypt, auto=False, verbose=verbose,
+                         with_subagents=with_subagents)
             ok += 1
         except Exception as e:
             click.echo(f"  [ERROR] {sid[:8]}: {e}", err=True)
@@ -828,10 +917,12 @@ def _push_all_projects(repo, compress: bool, encrypt: bool, verbose: bool,
               help='With --all-projects: only this Claude project folder (as shown by `list` under "Project:")')
 @click.option('--force-all', is_flag=True, default=False,
               help='With --all-projects: also push sessions that are unchanged since their last push')
+@click.option('--with-subagents', is_flag=True, default=False,
+              help='Also include subagent transcripts (<session>/subagents/*; can be large)')
 @click.option('--if-changed', is_flag=True, default=False,
               help='Single session: skip the push if the session is unchanged since its last push (used by watch)')
 def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, verbose, push_all,
-              push_all_projects, only_project_dir, force_all, if_changed):
+              push_all_projects, only_project_dir, force_all, with_subagents, if_changed):
     """Export session and push to Git repository.
 
     If SESSION_ID is omitted, lists sessions in the current project directory
@@ -865,7 +956,7 @@ def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, ve
 
     # --all-projects: push every (changed) session of every project
     if push_all_projects:
-        _push_all_projects(repo, compress, encrypt, verbose, only_project_dir, force_all)
+        _push_all_projects(repo, compress, encrypt, verbose, only_project_dir, force_all, with_subagents)
         return
 
     # --all: push every session in the current project directory
@@ -885,7 +976,8 @@ def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, ve
                 sid = s['sessionId']
                 try:
                     # Invoke sync_push logic recursively via the standalone helper
-                    _push_single(sid, resolved_repo, compress, encrypt, auto=False, verbose=verbose)
+                    _push_single(sid, resolved_repo, compress, encrypt, auto=False, verbose=verbose,
+                                 with_subagents=with_subagents)
                     ok += 1
                 except Exception as e:
                     click.echo(f"  [ERROR] {sid[:8]}: {e}", err=True)
@@ -980,7 +1072,7 @@ def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, ve
         if not auto:
             click.echo(f"Exporting session: {session_id}\n")
         logger.log_app(f"Exporting session {session_id[:8]}...")
-        exporter.export_session(session_id, output, compress=compress)
+        exporter.export_session(session_id, output, compress=compress, include_subagents=with_subagents)
 
         final_output = output
         if compress and not output.endswith('.gz'):
@@ -1051,6 +1143,7 @@ def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, ve
             pass
 
         _record_push(session_id, project_dir)
+        _sync_memory_up(project_dir, project_name, resolved_repo)
 
         if auto:
             logger.log_hook("sync-push", session_id, "OK")
@@ -1095,7 +1188,11 @@ def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, ve
 @click.option('--bundle-file', default=None, help='Exact bundle filename to pull (used by extension to pull a specific version)')
 @click.option('--no-overwrite', is_flag=True, default=False,
               help='Never overwrite: fail if the session already exists locally in any project (ignored with --force)')
-def sync_pull(session_id_prefix, repo, force, project_path, latest, auto, verbose, pull_all, bundle_file, no_overwrite):
+@click.option('--as-copy', is_flag=True, default=False,
+              help='Import under a NEW session id (local copy untouched); title gets the source label appended')
+@click.option('--copy-label', default=None, help='With --as-copy: label for the title, e.g. the source device')
+def sync_pull(session_id_prefix, repo, force, project_path, latest, auto, verbose, pull_all, bundle_file,
+              no_overwrite, as_copy, copy_label):
     """Pull bundle from Git repository and import session.
 
     If SESSION_ID_PREFIX is omitted, shows an interactive grouped picker.
@@ -1151,8 +1248,10 @@ def sync_pull(session_id_prefix, repo, force, project_path, latest, auto, verbos
                 click.echo(f"Importing session from server bundle...")
             importer = SessionImporter()
             importer.import_session(bundle_path, force=force, project_path_override=resolved,
-                                    no_overwrite=no_overwrite)
+                                    no_overwrite=no_overwrite, as_copy=as_copy, copy_label=copy_label)
             click.echo(f"[OK] Session imported to: {resolved}")
+            _sync_memory_down(getattr(importer, "last_project_dir", None),
+                              getattr(importer, "last_project_name", ""))
             return
         except click.Abort:
             raise
@@ -1321,7 +1420,10 @@ def sync_pull(session_id_prefix, repo, force, project_path, latest, auto, verbos
         # Import session — in auto mode always force-overwrite (hook must stay up to date)
         importer = SessionImporter()
         success = importer.import_session(bundle_path, force=force or auto, project_path_override=resolved,
-                                          no_overwrite=no_overwrite)
+                                          no_overwrite=no_overwrite, as_copy=as_copy, copy_label=copy_label)
+        if success:
+            _sync_memory_down(getattr(importer, "last_project_dir", None),
+                              getattr(importer, "last_project_name", ""), resolved_repo)
 
         if success:
             if auto:
@@ -1411,6 +1513,42 @@ def sync_list(repo):
     except Exception as e:
         click.echo(f"[ERROR] Error: {e}", err=True)
         raise click.Abort()
+
+
+@cli.command('sync-delete')
+@click.argument('session_prefix')
+@click.option('--bundle-file', default=None, help='Delete only this version (exact bundle filename)')
+@click.option('--repo', default=None, help='Git repository URL (git mode)')
+@click.option('--yes', is_flag=True, default=False, help='Do not ask for confirmation')
+def sync_delete(session_prefix, bundle_file, repo, yes):
+    """Delete a session (all versions) or one version from the server / Git repo.
+
+    Local sessions on this machine are never touched.
+    """
+    import re as _re
+    if not _re.fullmatch(r"[0-9A-Fa-f-]{8,36}", session_prefix):
+        click.echo("[ERROR] Give at least the first 8 characters of the session ID.", err=True)
+        raise click.Abort()
+    what = f"version {bundle_file}" if bundle_file else f"ALL versions of session {session_prefix[:8]}"
+    from .server_client import get_server_url, delete_session
+    server_url = get_server_url()
+    where = server_url or "the Git repository"
+    if not yes and not click.confirm(f"Delete {what} from {where}?", default=False):
+        click.echo("Cancelled.")
+        return
+    try:
+        if server_url:
+            count = delete_session(session_prefix, filename=bundle_file).get("deleted", 0)
+        else:
+            count = GitSync(repo_url=_resolve_repo(repo)).delete_bundles(session_prefix, filename=bundle_file)
+    except Exception as e:
+        click.echo(f"[ERROR] Delete failed: {e}", err=True)
+        sys.exit(1)
+    if count:
+        click.echo(f"[OK] Deleted {count} bundle(s) from {where}")
+    else:
+        click.echo(f"[--] Nothing found for {session_prefix[:8]}", err=True)
+        sys.exit(1)
 
 
 @cli.command('share')
@@ -1637,7 +1775,8 @@ def crypto_setup():
 @click.option('--min-interval-minutes', default=30.0, show_default=True,
               help='Push the same session at most once per this many minutes')
 @click.option('--debounce', default=None, type=float, help='Deprecated: idle time in seconds (overrides --idle-minutes)')
-def watch(daemon, stop, status, repo, idle_minutes, min_interval_minutes, debounce):
+@click.option('--with-subagents', is_flag=True, default=False, help='Include subagent transcripts in pushes')
+def watch(daemon, stop, status, repo, idle_minutes, min_interval_minutes, debounce, with_subagents):
     """Watch for session changes and auto-push them.
 
     Monitors ~/.claude/projects/*/*.jsonl for modifications. A changed session
@@ -1716,6 +1855,8 @@ def watch(daemon, stop, status, repo, idle_minutes, min_interval_minutes, deboun
                 "--min-interval-minutes", str(min_interval_minutes)]
         if debounce is not None:
             args += ["--debounce", str(debounce)]
+        if with_subagents:
+            args += ["--with-subagents"]
         if repo_url:
             args += ["--repo", repo_url]
         proc = _sp.Popen(args, stdout=_sp.DEVNULL, stderr=_sp.DEVNULL,
@@ -1740,7 +1881,8 @@ def watch(daemon, stop, status, repo, idle_minutes, min_interval_minutes, deboun
     click.echo()
     try:
         watcher = SessionWatcher(repo_url=repo_url, debounce_seconds=idle_seconds,
-                                 min_interval_seconds=min_interval_minutes * 60)
+                                 min_interval_seconds=min_interval_minutes * 60,
+                                 with_subagents=with_subagents)
         watcher.start(blocking=True)
     finally:
         clear_pid()

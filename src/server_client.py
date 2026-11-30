@@ -46,6 +46,13 @@ def set_server_url(url: str):
     save_server_config(cfg)
 
 
+def clear_server_url():
+    """Remove the server URL (back to git mode); the token is kept."""
+    cfg = get_server_config()
+    cfg.pop("server_url", None)
+    save_server_config(cfg)
+
+
 def set_token(token: str):
     cfg = get_server_config()
     cfg["token"] = token
@@ -80,7 +87,7 @@ def push_bundle(bundle_path: Path, project: str, metadata: Optional[dict] = None
     try:
         import requests
         form = {"project": project, "filename": bundle_path.name}
-        for key in ("device", "session_name", "session_id"):
+        for key in ("device", "session_name", "session_id", "client_version"):
             if metadata and metadata.get(key):
                 form[key] = str(metadata[key])
         with open(bundle_path, "rb") as f:
@@ -215,3 +222,39 @@ def health_check() -> bool:
         return resp.status_code == 200
     except Exception:
         return False
+
+
+def delete_session(session_prefix: str, filename: Optional[str] = None) -> dict:
+    """Delete all versions of one of my sessions on the server, or only `filename`."""
+    import requests
+    url = get_server_url()
+    params = {"filename": filename} if filename else {}
+    resp = requests.delete(f"{url}/api/sessions/{session_prefix}", headers=_headers(),
+                           params=params, timeout=60)
+    if resp.status_code == 404:
+        return {"deleted": 0}
+    resp.raise_for_status()
+    return resp.json()
+
+
+def push_memory(project: str, files: dict) -> dict:
+    """Upload (upsert) the Claude memory files of a project. Older servers -> 404, ignored by callers."""
+    import requests
+    from urllib.parse import quote
+    url = get_server_url()
+    resp = requests.post(f"{url}/api/memory/{quote(project, safe='')}", headers=_headers(),
+                         json={"files": files}, timeout=60)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def get_memory(project: str) -> dict:
+    """Return {filename: content} of a project's memory on the server ({} if none/unsupported)."""
+    import requests
+    from urllib.parse import quote
+    url = get_server_url()
+    resp = requests.get(f"{url}/api/memory/{quote(project, safe='')}", headers=_headers(), timeout=60)
+    if resp.status_code == 404:
+        return {}
+    resp.raise_for_status()
+    return resp.json().get("files", {})

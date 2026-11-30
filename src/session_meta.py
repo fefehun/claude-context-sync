@@ -193,7 +193,16 @@ def build_metadata(session_id: str, project_name: str, bundle_filename: str,
         "project": project_name or "",
         "filename": bundle_filename,
         "pushed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "client_version": _client_version(),
     }
+
+
+def _client_version() -> str:
+    try:
+        from . import __version__
+        return __version__
+    except Exception:
+        return ""
 
 
 def is_meta_file(name: str) -> bool:

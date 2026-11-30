@@ -267,7 +267,9 @@ class SessionImporter:
 
     def import_session(self, bundle_path: str, force: bool = False,
                        project_path_override: Optional[str] = None,
-                       no_overwrite: bool = False) -> bool:
+                       no_overwrite: bool = False,
+                       as_copy: bool = False,
+                       copy_label: Optional[str] = None) -> bool:
         """
         Import a session from a bundle file.
 
@@ -276,6 +278,10 @@ class SessionImporter:
             force: If True, overwrite an existing session
             project_path_override: Local project path on this device.
                 If None, defaults to the current working directory.
+            as_copy: Import under a NEW session id so an existing local copy of the
+                session stays untouched; the copy is titled "<name> (<copy_label>)".
+            copy_label: Label for the copy's title (e.g. the source device);
+                defaults to the bundle's sourceDevice.
             no_overwrite: If True (and not force), refuse to import when the
                 session already exists locally in ANY project (raises
                 FileExistsError) instead of backing it up and overwriting it.
@@ -315,6 +321,13 @@ class SessionImporter:
         if 'sessionId' not in metadata:
             metadata['sessionId'] = session_id
 
+        if as_copy:
+            session_id, messages = self._as_copy(session_id, messages,
+                                                 copy_label or bundle.get('sourceDevice') or 'copy')
+            metadata['sessionId'] = session_id
+            force = False
+            no_overwrite = True  # a fresh id can't collide; guard anyway
+
         show_progress = len(messages) > 200
 
         # 4. Denormalize paths
@@ -340,6 +353,9 @@ class SessionImporter:
         metadata['fullPath'] = str(project_dir / f"{session_id}.jsonl")
 
         print(f"Project directory: {project_dir}")
+        # Remembered for follow-up steps (e.g. memory sync) by the caller
+        self.last_project_dir = project_dir
+        self.last_project_name = self._project_name_from_messages(messages) or Path(project_path).name
 
         # 6. Check if session already exists
         session_file = project_dir / f"{session_id}.jsonl"
@@ -371,6 +387,19 @@ class SessionImporter:
         self.write_jsonl(session_file, messages, show_progress=show_progress)
         print(f"[OK] Wrote {len(messages)} messages to {session_file}")
 
+        # 7b. Restore subagent transcripts (optional bundle field)
+        subagents = session.get('subagents') or {}
+        if isinstance(subagents, dict) and subagents:
+            sub_dir = project_dir / session_id / "subagents"
+            sub_dir.mkdir(parents=True, exist_ok=True)
+            written = 0
+            for name, text in subagents.items():
+                if not isinstance(name, str) or "/" in name or "\\" in name or name.startswith("."):
+                    continue
+                (sub_dir / name).write_text(text if isinstance(text, str) else "", encoding="utf-8")
+                written += 1
+            print(f"[OK] Restored {written} subagent file(s)")
+
         # 8. Restore file-history
         if file_history:
             self.import_file_history(session_id, file_history, show_progress=show_progress)
@@ -394,6 +423,31 @@ class SessionImporter:
         print(f"   Location: {session_file}")
 
         return True
+
+    @staticmethod
+    def _project_name_from_messages(messages: List[Dict]) -> str:
+        """Last folder of the session's recorded working directory ('' if none)."""
+        for msg in messages[:200]:
+            cwd = msg.get('cwd')
+            if isinstance(cwd, str) and cwd.strip():
+                return cwd.replace('\\', '/').rstrip('/').split('/')[-1]
+        return ""
+
+    @staticmethod
+    def _as_copy(old_id: str, messages: List[Dict], label: str):
+        """Give the session a new id and a custom title marking it as a copy."""
+        import uuid as _uuid
+        from .session_meta import SessionNameScanner
+        new_id = str(_uuid.uuid4())
+        scanner = SessionNameScanner()
+        for msg in messages:
+            scanner.feed(msg)
+            if msg.get('sessionId') == old_id:
+                msg['sessionId'] = new_id
+        base = scanner.name() or old_id[:8]
+        messages.append({"type": "custom-title", "customTitle": f"{base} ({label})", "sessionId": new_id})
+        print(f"[OK] Importing as a copy: new session id {new_id} (title: {base} ({label}))")
+        return new_id, messages
 
     def _encode_path(self, path: str) -> str:
         """

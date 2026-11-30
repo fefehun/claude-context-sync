@@ -100,9 +100,11 @@ def _record_last_sync(session_id: str, status: str):
     LAST_SYNC_FILE.write_text(json.dumps(data, indent=2))
 
 
-def _push_session(session_id: str, repo_url: Optional[str]):
+def _push_session(session_id: str, repo_url: Optional[str], with_subagents: bool = False):
     exe = _resolve_executable()
     args = [exe, "sync-push", "--session", session_id, "--auto", "--compress", "--if-changed"]
+    if with_subagents:
+        args.append("--with-subagents")
     if repo_url:
         args += ["--repo", repo_url]
     _log(f"Pushing session {session_id[:8]}...")
@@ -136,8 +138,10 @@ class _DebounceHandler(_BaseHandler):
     """
 
     def __init__(self, repo_url: Optional[str], debounce_seconds: float,
-                 min_interval_seconds: float = DEFAULT_MIN_INTERVAL_SECONDS):
+                 min_interval_seconds: float = DEFAULT_MIN_INTERVAL_SECONDS,
+                 with_subagents: bool = False):
         super().__init__()
+        self.with_subagents = with_subagents
         self.repo_url = repo_url
         self.debounce_seconds = debounce_seconds
         self.min_interval_seconds = min_interval_seconds
@@ -176,7 +180,7 @@ class _DebounceHandler(_BaseHandler):
                         del self._pending[sid]
             for sid in to_push:
                 self._last_push[sid] = time.monotonic()
-                _push_session(sid, self.repo_url)
+                _push_session(sid, self.repo_url, self.with_subagents)
 
 
 class SessionWatcher:
@@ -191,7 +195,8 @@ class SessionWatcher:
 
     def __init__(self, repo_url: Optional[str] = None,
                  debounce_seconds: float = DEFAULT_IDLE_SECONDS,
-                 min_interval_seconds: float = DEFAULT_MIN_INTERVAL_SECONDS):
+                 min_interval_seconds: float = DEFAULT_MIN_INTERVAL_SECONDS,
+                 with_subagents: bool = False):
         if not WATCHDOG_AVAILABLE:
             raise RuntimeError(
                 "watchdog is not installed. Run: pip install watchdog"
@@ -199,6 +204,7 @@ class SessionWatcher:
         self.repo_url = repo_url
         self.debounce_seconds = debounce_seconds
         self.min_interval_seconds = min_interval_seconds
+        self.with_subagents = with_subagents
         self._observer: Optional[Observer] = None
 
     def start(self, blocking: bool = True):
@@ -206,7 +212,8 @@ class SessionWatcher:
         if not CLAUDE_PROJECTS_DIR.exists():
             CLAUDE_PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
 
-        handler = _DebounceHandler(self.repo_url, self.debounce_seconds, self.min_interval_seconds)
+        handler = _DebounceHandler(self.repo_url, self.debounce_seconds, self.min_interval_seconds,
+                                   self.with_subagents)
         self._observer = Observer()
         self._observer.schedule(handler, str(CLAUDE_PROJECTS_DIR), recursive=True)
         self._observer.start()

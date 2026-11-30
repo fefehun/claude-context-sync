@@ -202,6 +202,14 @@ class SessionExporter:
             print(f"Warning: Failed to read todos: {e}")
             return []
 
+    def export_subagents(self, project_dir: Path, session_id: str) -> Dict[str, str]:
+        """Return {filename: text} of the session's subagent transcripts ({} if none)."""
+        sub_dir = Path(project_dir) / session_id / "subagents"
+        if not sub_dir.is_dir():
+            return {}
+        return {f.name: f.read_text(encoding="utf-8", errors="replace")
+                for f in sorted(sub_dir.iterdir()) if f.is_file()}
+
     def calculate_checksum(self, data: Dict) -> str:
         """
         Calculate a SHA256 checksum for the session data.
@@ -221,7 +229,8 @@ class SessionExporter:
             h.update(chunk.encode('utf-8'))
         return h.hexdigest()
 
-    def export_session(self, session_id: str, output_path: str, compress: bool = False) -> bool:
+    def export_session(self, session_id: str, output_path: str, compress: bool = False,
+                       include_subagents: bool = False) -> bool:
         """
         Export a session to a bundle file.
 
@@ -229,6 +238,8 @@ class SessionExporter:
             session_id: UUID of the session to export
             output_path: Output bundle file path
             compress: If True, compress the bundle with gzip (.gz)
+            include_subagents: Also include the subagent transcripts
+                (<project>/<session>/subagents/*); optional, can be large
 
         Returns:
             True if the export succeeded
@@ -284,6 +295,12 @@ class SessionExporter:
                 "todos": todos,
             }
         }
+        if include_subagents:
+            subagents = self.export_subagents(project_dir, session_id)
+            if subagents:
+                # Optional field: older importers ignore it (checksum covers it)
+                bundle["session"]["subagents"] = subagents
+                print(f"Including {len(subagents)} subagent file(s)")
 
         # 7. Calculate checksum
         bundle['checksum'] = self.calculate_checksum(bundle['session'])

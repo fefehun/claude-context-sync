@@ -238,6 +238,57 @@ class GitSync:
 
         return str(dest)
 
+    MEMORY_ROOT = "_memory"
+
+    def push_memory(self, project_name: str, files: Dict[str, str]) -> int:
+        """Upsert a project's Claude memory files under _memory/<project>/ and commit + push if changed."""
+        if not files:
+            return 0
+        self.ensure_repo()
+        folder = sanitize_project_name(project_name)
+        root = self.local_dir / self.MEMORY_ROOT / folder
+        root.mkdir(parents=True, exist_ok=True)
+        for name, content in files.items():
+            (root / name).write_text(content, encoding="utf-8")
+        rel = f"{self.MEMORY_ROOT}/{folder}"
+        self._run(["git", "add", "--", rel])
+        if not self._run(["git", "status", "--porcelain", "--", rel]).stdout.strip():
+            return 0
+        self._run(["git", "commit", "-m", f"memory: {project_name} ({len(files)} file(s))"])
+        self._run(["git", "push"])
+        return len(files)
+
+    def get_memory(self, project_name: str) -> Dict[str, str]:
+        """Return {filename: content} of a project's memory stored in the repo."""
+        root = self.local_dir / self.MEMORY_ROOT / sanitize_project_name(project_name)
+        if not root.is_dir():
+            return {}
+        return {f.name: f.read_text(encoding="utf-8", errors="replace")
+                for f in sorted(root.iterdir()) if f.is_file() and not f.name.startswith(".")}
+
+    def delete_bundles(self, session_id_prefix: str, filename: Optional[str] = None) -> int:
+        """
+        Delete all versions of a session from the repo (or only `filename`), with
+        their metadata sidecars, then commit + push. Returns the number of bundles removed.
+        """
+        self.ensure_repo()
+        targets = [b for b in self.list_bundles()
+                   if b["filename"].startswith(session_id_prefix)
+                   and (filename is None or b["filename"] == filename)]
+        if not targets:
+            return 0
+        paths = []
+        for b in targets:
+            paths.append(b["relative"])
+            sidecar = Path(b["path"]).with_name(b["filename"] + META_SUFFIX)
+            if sidecar.exists():
+                paths.append(str(sidecar.relative_to(self.local_dir)).replace("\\", "/"))
+        self._run(["git", "rm", "-q", "--"] + paths)
+        what = filename or f"all versions of {session_id_prefix[:8]}"
+        self._run(["git", "commit", "-m", f"delete: session {session_id_prefix[:8]} | {what}"])
+        self._run(["git", "push"])
+        return len(targets)
+
     def pull_bundle(self, session_id_prefix: str) -> Optional[str]:
         """
         Pull the repository and find a bundle by session ID prefix.
