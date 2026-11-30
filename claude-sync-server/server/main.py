@@ -74,16 +74,24 @@ async def push_session(
     project: str = Form(...),
     filename: str = Form(...),
     file: UploadFile = File(...),
+    device: Optional[str] = Form(None),
+    session_name: Optional[str] = Form(None),
+    session_id: Optional[str] = Form(None),
     user: dict = Depends(auth.get_current_user),
 ):
-    """Upload a bundle file. project = project folder name, filename = bundle filename."""
+    """Upload a bundle file. project = project folder name, filename = bundle filename.
+
+    device / session_name / session_id are optional metadata (newer clients);
+    they are stored next to the bundle and returned by the list endpoints.
+    """
     data = await file.read()
     if len(data) == 0:
         raise HTTPException(status_code=400, detail="Empty file")
     if len(data) > 500 * 1024 * 1024:  # 500 MB hard limit
         raise HTTPException(status_code=413, detail="Bundle too large (max 500 MB)")
 
-    path = storage.save_bundle(user["username"], project, filename, data)
+    meta = {"device": device, "session_name": session_name, "session_id": session_id}
+    path = storage.save_bundle(user["username"], project, filename, data, meta=meta)
     git_backup.backup_bundle(path, user["username"])
 
     return {
@@ -92,6 +100,8 @@ async def push_session(
         "project": project,
         "filename": filename,
         "size": len(data),
+        "device": device or "",
+        "session_name": session_name or "",
     }
 
 

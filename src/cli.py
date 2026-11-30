@@ -597,10 +597,13 @@ def _push_single(session_id: str, resolved_repo: str, compress: bool, encrypt: b
 
     from .server_client import get_server_url, push_bundle as server_push_bundle
 
+    from .session_meta import build_metadata
+    bundle_meta = build_metadata(session_id, project_name, Path(final_output).name, project_dir)
+
     server_url = get_server_url()
     if server_url:
         # Server mode: upload via HTTP
-        result = server_push_bundle(Path(final_output), project_name or "default")
+        result = server_push_bundle(Path(final_output), project_name or "default", metadata=bundle_meta)
         dest = f"{server_url}/sessions/{result.get('filename', Path(final_output).name)}"
     else:
         # Git mode
@@ -802,12 +805,14 @@ def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, ve
 
         # 4. Push to server or Git repo
         from .server_client import get_server_url, push_bundle as server_push_bundle
+        from .session_meta import build_metadata
+        bundle_meta = build_metadata(session_id, project_name, Path(final_output).name, project_dir)
         _server_url = get_server_url()
         if _server_url:
             if not auto:
                 click.echo(f"\nPushing to server: {_server_url}")
             logger.log_app(f"Pushing to server {_server_url}...")
-            result = server_push_bundle(Path(final_output), project_name or "default")
+            result = server_push_bundle(Path(final_output), project_name or "default", metadata=bundle_meta)
             dest = f"{_server_url}/sessions/{result.get('filename', Path(final_output).name)}"
             logger.log_app(f"Server push OK: {result.get('filename')}")
         else:

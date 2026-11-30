@@ -58,8 +58,16 @@ def _do_backup(bundle_path: Path, username: str):
             dest = BACKUP_REPO_DIR / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(bundle_path, dest)
+            to_add = [str(dest.relative_to(BACKUP_REPO_DIR))]
 
-            repo.index.add([str(dest.relative_to(BACKUP_REPO_DIR))])
+            # Also back up the optional metadata sidecar ({bundle}.meta.json)
+            meta_src = bundle_path.with_name(bundle_path.name + ".meta.json")
+            if meta_src.exists():
+                meta_dest = dest.with_name(dest.name + ".meta.json")
+                shutil.copy2(meta_src, meta_dest)
+                to_add.append(str(meta_dest.relative_to(BACKUP_REPO_DIR)))
+
+            repo.index.add(to_add)
             repo.index.commit(f"backup: {username}/{bundle_path.name}")
             repo.remotes.origin.push()
         except Exception as e:

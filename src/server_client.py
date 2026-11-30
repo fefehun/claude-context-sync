@@ -63,8 +63,12 @@ def _headers() -> dict:
     return {"Authorization": f"Bearer {token}"}
 
 
-def push_bundle(bundle_path: Path, project: str) -> dict:
-    """Upload a bundle file to the server. Returns server response dict."""
+def push_bundle(bundle_path: Path, project: str, metadata: Optional[dict] = None) -> dict:
+    """Upload a bundle file to the server. Returns server response dict.
+
+    metadata (optional): device / session_name / session_id sent as extra form
+    fields. Servers that don't know these fields simply ignore them.
+    """
     import urllib.request
     import urllib.parse
 
@@ -75,11 +79,15 @@ def push_bundle(bundle_path: Path, project: str) -> dict:
     # Use requests if available, otherwise urllib multipart
     try:
         import requests
+        form = {"project": project, "filename": bundle_path.name}
+        for key in ("device", "session_name", "session_id"):
+            if metadata and metadata.get(key):
+                form[key] = str(metadata[key])
         with open(bundle_path, "rb") as f:
             resp = requests.post(
                 f"{url}/api/sessions/push",
                 headers=_headers(),
-                data={"project": project, "filename": bundle_path.name},
+                data=form,
                 files={"file": (bundle_path.name, f, "application/octet-stream")},
                 timeout=120,
             )

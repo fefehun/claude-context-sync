@@ -5,18 +5,28 @@ Layout:
   {DATA_DIR}/sessions/{username}/{project}/{bundle_file}
 
 bundle_file format: {session_id}_{YYYYMMDD-HHMMSS}.bundle.gz[.enc]
+
+Each bundle may have an optional metadata sidecar {bundle_file}.meta.json with
+device / session_name / session_id (sent by newer clients). Sidecars are never
+treated as bundles.
 """
 
+import json
 import os
 import shutil
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 DATA_DIR = Path(os.environ.get("SYNC_DATA_DIR", "/data"))
 SESSIONS_DIR = DATA_DIR / "sessions"
 
 MAX_NAME_LENGTH = 200
+
+# Optional metadata sidecar written next to each bundle: {bundle_file}.meta.json
+META_SUFFIX = ".meta.json"
+META_FIELDS = ("device", "session_name", "session_id")
+MAX_META_LENGTH = 200
 
 
 class InvalidPathComponent(ValueError):
@@ -53,14 +63,55 @@ def _user_dir(username: str) -> Path:
     return _ensure_inside(SESSIONS_DIR / username, SESSIONS_DIR)
 
 
-def save_bundle(username: str, project: str, filename: str, data: bytes) -> Path:
+def is_meta_file(path: Path) -> bool:
+    return path.name.endswith(META_SUFFIX)
+
+
+def _is_bundle_file(path: Path) -> bool:
+    return path.is_file() and not is_meta_file(path)
+
+
+def _meta_path(bundle_path: Path) -> Path:
+    return bundle_path.with_name(bundle_path.name + META_SUFFIX)
+
+
+def read_meta(bundle_path: Path) -> dict:
+    """Return the sidecar metadata of a bundle ({} when missing or unreadable)."""
+    try:
+        data = json.loads(_meta_path(bundle_path).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _clean_meta(meta: Optional[dict]) -> dict:
+    """Keep only known fields as single-line strings of bounded length."""
+    cleaned = {}
+    for key in META_FIELDS:
+        value = (meta or {}).get(key)
+        if value is None:
+            continue
+        value = " ".join(str(value).split())[:MAX_META_LENGTH]
+        if value:
+            cleaned[key] = value
+    return cleaned
+
+
+def save_bundle(username: str, project: str, filename: str, data: bytes,
+                meta: Optional[dict] = None) -> Path:
     safe_component(project, "project")
     safe_component(filename, "filename")
+    if filename.endswith(META_SUFFIX):
+        raise InvalidPathComponent("Invalid filename")
     base = _user_dir(username)
     dest_dir = _ensure_inside(base / project, base)
     dest = _ensure_inside(dest_dir / filename, dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(data)
+    cleaned = _clean_meta(meta)
+    if cleaned:
+        cleaned["uploaded_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        _meta_path(dest).write_text(json.dumps(cleaned, ensure_ascii=False, indent=2), encoding="utf-8")
     return dest
 
 
@@ -77,14 +128,19 @@ def list_bundles(username: str, project: Optional[str] = None) -> list[dict]:
         if not proj_dir.is_dir():
             continue
         for f in sorted(proj_dir.iterdir()):
-            if not f.is_file():
+            if not _is_bundle_file(f):
                 continue
+            meta = read_meta(f)
             results.append({
                 "project": proj_dir.name,
                 "filename": f.name,
                 "size": f.stat().st_size,
                 "modified": datetime.fromtimestamp(f.stat().st_mtime).isoformat(),
                 "session_prefix": f.name[:8],
+                # Optional metadata; empty for bundles pushed by older clients
+                "session_id": meta.get("session_id") or f.name.split("_", 1)[0],
+                "session_name": meta.get("session_name", ""),
+                "device": meta.get("device", ""),
             })
     return results
 
@@ -113,7 +169,7 @@ def get_latest_bundle(username: str, session_prefix: str) -> Optional[Path]:
         if not proj_dir.is_dir():
             continue
         for f in proj_dir.iterdir():
-            if f.is_file() and f.name.startswith(session_prefix):
+            if _is_bundle_file(f) and f.name.startswith(session_prefix):
                 candidates.append(f)
     if not candidates:
         return None
@@ -130,7 +186,7 @@ def get_bundle_by_name(username: str, filename: str) -> Optional[Path]:
         if not proj_dir.is_dir():
             continue
         candidate = proj_dir / filename
-        if candidate.exists():
+        if _is_bundle_file(candidate):
             return candidate
     return None
 
@@ -145,8 +201,9 @@ def delete_bundle(username: str, session_prefix: str) -> int:
         if not proj_dir.is_dir():
             continue
         for f in list(proj_dir.iterdir()):
-            if f.is_file() and f.name.startswith(session_prefix):
+            if _is_bundle_file(f) and f.name.startswith(session_prefix):
                 f.unlink()
+                _meta_path(f).unlink(missing_ok=True)
                 count += 1
     return count
 
@@ -166,7 +223,7 @@ def get_storage_stats() -> dict:
             if not proj_dir.is_dir():
                 continue
             for f in proj_dir.iterdir():
-                if f.is_file():
+                if _is_bundle_file(f):
                     total_bytes += f.stat().st_size
                     total_bundles += 1
     return {"total_bytes": total_bytes, "total_bundles": total_bundles, "users": users}
