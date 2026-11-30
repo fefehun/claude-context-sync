@@ -30,6 +30,8 @@ export interface BundleGroup {
   device?: string;      // device of the latest version (metadata, may be empty)
   username?: string;    // owner on the central server (server mode only)
   sessionId?: string;   // full session UUID when known
+  totalSize?: number;   // bytes, all versions (for sorting)
+  latestIso?: string;   // ISO time of the newest version (for sorting)
 }
 
 export interface DeviceEntry {

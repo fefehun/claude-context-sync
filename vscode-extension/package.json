@@ -1,14 +1,14 @@
 {
   "name": "claude-context-sync",
-  "displayName": "Claude Context Sync",
-  "description": "Sync Claude Code sessions between machines via Git",
-  "version": "0.6.3",
-  "publisher": "DaleuStudio",
+  "displayName": "Claude Context Sync (fefehun)",
+  "description": "Sync Claude Code sessions between machines via a self-hosted server or Git — with device and session names",
+  "version": "0.7.0",
+  "publisher": "fefehun",
   "license": "MIT",
   "icon": "media/icon.png",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Daniel-de-Oliveira-Trindade/claude-context-sync"
+    "url": "https://github.com/fefehun/claude-context-sync"
   },
   "engines": { "vscode": "^1.85.0" },
   "categories": ["Other"],
@@ -84,6 +84,12 @@
           "description": "Automatically sync sessions in the background using the file watcher daemon.",
           "scope": "machine"
         },
+        "claudeContextSync.includeSubagents": {
+          "type": "boolean",
+          "default": false,
+          "description": "Also push subagent transcripts (<session>/subagents/*). Not needed to resume a session and can be large.",
+          "scope": "machine"
+        },
         "claudeContextSync.autoSyncIdleMinutes": {
           "type": "number",
           "default": 5,
@@ -150,6 +156,31 @@
         "icon": "$(folder)"
       },
       {
+        "command": "claudeContextSync.deleteRemoteSession",
+        "title": "Claude Sync: Delete Session from Server/Repo",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "claudeContextSync.deleteRemoteVersion",
+        "title": "Claude Sync: Delete This Version",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "claudeContextSync.filterRemote",
+        "title": "Claude Sync: Filter Remote Bundles",
+        "icon": "$(search)"
+      },
+      {
+        "command": "claudeContextSync.clearRemoteFilter",
+        "title": "Claude Sync: Clear Remote Filter",
+        "icon": "$(close)"
+      },
+      {
+        "command": "claudeContextSync.sortRemote",
+        "title": "Claude Sync: Sort Remote Bundles",
+        "icon": "$(list-ordered)"
+      },
+      {
         "command": "claudeContextSync.pull",
         "title": "Claude Sync: Pull Session",
         "icon": "$(cloud-download)"
@@ -178,11 +209,11 @@
       },
       {
         "command": "claudeContextSync.hooksInstall",
-        "title": "Claude Sync: Install Auto-Sync Hooks"
+        "title": "Claude Sync: Install Auto-Push Hook (on session end)"
       },
       {
         "command": "claudeContextSync.hooksUninstall",
-        "title": "Claude Sync: Uninstall Auto-Sync Hooks"
+        "title": "Claude Sync: Uninstall Auto-Push Hook"
       },
       {
         "command": "claudeContextSync.showOutput",
@@ -227,6 +258,21 @@
           "group": "navigation"
         },
         {
+          "command": "claudeContextSync.filterRemote",
+          "when": "view == claudeSyncRemote",
+          "group": "navigation"
+        },
+        {
+          "command": "claudeContextSync.clearRemoteFilter",
+          "when": "view == claudeSyncRemote && claudeSync.remoteFilterActive",
+          "group": "navigation"
+        },
+        {
+          "command": "claudeContextSync.sortRemote",
+          "when": "view == claudeSyncRemote",
+          "group": "navigation"
+        },
+        {
           "command": "claudeContextSync.refreshRemote",
           "when": "view == claudeSyncRemote",
           "group": "navigation"
@@ -246,6 +292,16 @@
         {
           "command": "claudeContextSync.pull",
           "when": "viewItem == remoteSession || viewItem == remoteVersion",
+          "group": "inline"
+        },
+        {
+          "command": "claudeContextSync.deleteRemoteSession",
+          "when": "viewItem == remoteSession",
+          "group": "inline"
+        },
+        {
+          "command": "claudeContextSync.deleteRemoteVersion",
+          "when": "viewItem == remoteVersion",
           "group": "inline"
         },
         {

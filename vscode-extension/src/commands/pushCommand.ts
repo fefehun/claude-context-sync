@@ -7,7 +7,7 @@ import { StatusBarManager } from '../ui/statusBar';
 import { SessionTreeProvider } from '../tree/sessionTreeProvider';
 import { ProjectNode, SessionNode } from '../tree/treeNodes';
 import { withCliProgress } from '../ui/progressReporter';
-import { getServerUrl, getDefaultRepo, isEncryptionEnabled } from '../config/settings';
+import { getServerUrl, getDefaultRepo, isEncryptionEnabled, isIncludeSubagents } from '../config/settings';
 import { SessionIndexEntry } from '../types';
 
 function getWorkspacePath(): string | undefined {
@@ -89,6 +89,7 @@ async function pushMany(
   if (projectDir) { args.push('--project-dir', projectDir); }
   if (choice === 'Push everything again') { args.push('--force-all'); }
   if (isEncryptionEnabled()) { args.push('--encrypt'); }
+  if (isIncludeSubagents()) { args.push('--with-subagents'); }
 
   statusBar.setState('syncing', 'Pushing sessions...');
   let summary = '';
@@ -176,6 +177,7 @@ export function registerPushCommand(
 
       const args = ['sync-push', '--session', sessionId, '--compress'];
       if (isEncryptionEnabled()) { args.push('--encrypt'); }
+      if (isIncludeSubagents()) { args.push('--with-subagents'); }
 
       statusBar.setState('syncing', 'Pushing...');
       let lastLine = '';

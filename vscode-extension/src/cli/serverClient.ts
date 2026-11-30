@@ -92,6 +92,8 @@ export function groupServerBundles(bundles: ServerBundle[]): BundleGroup[] {
         device: items[0].device || '',
         username: items[0].username,
         sessionId: items[0].session_id || undefined,
+        totalSize: items.reduce((n, b) => n + (b.size || 0), 0),
+        latestIso: items[0].modified || '',
         versions
       }
     });

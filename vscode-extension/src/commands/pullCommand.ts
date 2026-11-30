@@ -117,6 +117,7 @@ export function registerPullCommand(
       let bundleProjectFolder: string | undefined;
       let exactBundleFile: string | undefined;
       let fullSessionId: string | undefined;
+      let sourceDevice: string | undefined;
 
       if (node instanceof RemoteVersionNode) {
         sessionPrefix = node.sessionPrefix;
@@ -125,10 +126,12 @@ export function registerPullCommand(
         const group = remoteTree.getGroups().find(g => g.sessionPrefix === sessionPrefix);
         bundleProjectFolder = group?.projectFolder;
         fullSessionId = group?.sessionId;
+        sourceDevice = node.version.device || group?.device;
       } else if (node instanceof RemoteSessionNode) {
         sessionPrefix = node.group.sessionPrefix;
         bundleProjectFolder = node.group.projectFolder;
         fullSessionId = node.group.sessionId;
+        sourceDevice = node.group.device;
         // Always pull the latest version when clicking the session node
         exactBundleFile = node.group.versions[0]?.filename;
       } else {
@@ -178,19 +181,27 @@ export function registerPullCommand(
       // Never overwrite a local session by default: if it already exists here,
       // only continue after an explicit, modal "Overwrite" confirmation.
       let overwrite = false;
+      let asCopy = false;
       const existingDir = findLocalSession(fullSessionId || sessionPrefix);
       if (existingDir) {
+        const COPY = 'Import as copy';
+        const OVERWRITE = 'Overwrite local session';
         const answer = await vscode.window.showWarningMessage(
           `Claude Sync: Session ${sessionPrefix} already exists on this machine (${existingDir}). ` +
-          `Pulling it would OVERWRITE the local session with the remote version.`,
+          `"${COPY}" keeps your local session and adds the remote one under a new ID; ` +
+          `"${OVERWRITE}" replaces the local session with the remote version.`,
           { modal: true },
-          'Overwrite local session'
+          COPY,
+          OVERWRITE
         );
-        if (answer !== 'Overwrite local session') {
+        if (answer === COPY) {
+          asCopy = true;
+        } else if (answer === OVERWRITE) {
+          overwrite = true;
+        } else {
           vscode.window.showInformationMessage(`Claude Sync: Pull cancelled — local session ${sessionPrefix} left unchanged.`);
           return;
         }
-        overwrite = true;
       }
 
       // Determine target project path, with mismatch detection
@@ -221,6 +232,7 @@ export function registerPullCommand(
 
       // --no-overwrite also guards inside the CLI (e.g. if the session appeared meanwhile)
       const args = ['sync-pull', sessionPrefix, overwrite ? '--force' : '--no-overwrite'];
+      if (asCopy) { args.push('--as-copy', '--copy-label', sourceDevice || 'remote'); }
       if (exactBundleFile) {
         args.push('--bundle-file', exactBundleFile);
       }

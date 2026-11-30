@@ -10,6 +10,7 @@ import { registerConfigCommands } from './commands/configCommands';
 import { registerHooksCommands } from './commands/hooksCommands';
 import { registerRestoreBackupCommand } from './commands/restoreBackupCommand';
 import { registerAutoSyncCommand, AutoSyncStatusBar } from './commands/autoSyncCommand';
+import { registerRemoteCommands } from './commands/remoteCommands';
 import { getCliPath, getServerUrl, getServerToken, getWatchArgs, isAutoSync, isSetupCompleted } from './config/settings';
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
@@ -68,7 +69,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         localTree.refresh();
       }
       if ((e.affectsConfiguration('claudeContextSync.autoSyncIdleMinutes') ||
-           e.affectsConfiguration('claudeContextSync.autoSyncMinIntervalMinutes')) && isAutoSync()) {
+           e.affectsConfiguration('claudeContextSync.autoSyncMinIntervalMinutes') ||
+           e.affectsConfiguration('claudeContextSync.includeSubagents')) && isAutoSync()) {
         outputChannel.appendLine('Auto Sync intervals changed: restarting the watcher');
         await runner.run(['watch', '--stop']).catch(() => undefined);
         await runner.run(['watch', '--daemon', ...getWatchArgs()]).catch(() => undefined);
@@ -96,6 +98,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // Register all commands
   registerPushCommand(context, runner, localTree, statusBar, outputChannel);
   registerPullCommand(context, runner, remoteTree, statusBar, outputChannel);
+  registerRemoteCommands(context, runner, remoteTree, outputChannel);
   registerConfigCommands(context, runner);
   registerHooksCommands(context, runner);
   registerRestoreBackupCommand(context, runner, localTree, statusBar, outputChannel);
@@ -161,12 +164,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 /** Pass serverUrl / serverToken settings to the CLI config (token is masked in the log). */
 async function syncServerConfigToCli(runner: CliRunner): Promise<void> {
   const serverUrl = getServerUrl();
+  if (!serverUrl) {
+    // Setting cleared: switch the CLI back to git mode too (token is kept)
+    await runner.run(['server-url', '--clear']).catch(() => undefined);
+    return;
+  }
   await runner.run(['server-url', serverUrl]).catch(() => undefined);
-  if (serverUrl) {
-    const token = getServerToken();
-    if (token) {
-      await runner.run(['token', '--save', token]).catch(() => undefined);
-    }
+  const token = getServerToken();
+  if (token) {
+    await runner.run(['token', '--save', token]).catch(() => undefined);
   }
 }
 

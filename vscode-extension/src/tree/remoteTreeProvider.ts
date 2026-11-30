@@ -7,6 +7,7 @@ import { BundleGroup } from '../types';
 import { MessageNode, RemoteDeviceNode, RemoteProjectNode, RemoteSessionNode, RemoteVersionNode, TreeNode } from './treeNodes';
 
 export type RemoteGroupBy = 'project' | 'device';
+export type RemoteSort = 'latest' | 'name' | 'size';
 
 export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   private _onDidChangeTreeData = new vscode.EventEmitter<TreeNode | undefined | void>();
@@ -18,12 +19,45 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   private lastError = '';
   private inFlight = false;
   private groupBy: RemoteGroupBy = 'project';
+  private sort: RemoteSort = 'latest';
+  private filter = '';
 
   constructor(private runner: CliRunner) {}
 
   setGroupBy(mode: RemoteGroupBy): void {
     this.groupBy = mode;
     this._onDidChangeTreeData.fire();
+  }
+
+  setSort(mode: RemoteSort): void {
+    this.sort = mode;
+    this._onDidChangeTreeData.fire();
+  }
+
+  /** Case-insensitive filter on session name, device, project, session ID and user ('' = off). */
+  setFilter(text: string): void {
+    this.filter = text.trim().toLowerCase();
+    this._onDidChangeTreeData.fire();
+  }
+
+  getFilter(): string {
+    return this.filter;
+  }
+
+  /** Groups after filter + sort (what the tree shows). */
+  private visibleGroups(source: BundleGroup[] = this.groups): BundleGroup[] {
+    let list = source;
+    if (this.filter) {
+      const f = this.filter;
+      list = list.filter(g => [g.sessionName, g.firstPrompt, g.device, g.projectFolder, g.sessionId,
+        g.sessionPrefix, g.username].some(v => (v || '').toLowerCase().includes(f)));
+    }
+    const name = (g: BundleGroup) => (g.sessionName || g.firstPrompt || g.sessionPrefix).toLowerCase();
+    const sorted = [...list];
+    if (this.sort === 'name') { sorted.sort((a, b) => name(a).localeCompare(name(b))); }
+    else if (this.sort === 'size') { sorted.sort((a, b) => (b.totalSize ?? 0) - (a.totalSize ?? 0)); }
+    else { sorted.sort((a, b) => (b.latestIso ?? '').localeCompare(a.latestIso ?? '')); }
+    return sorted;
   }
 
   getGroups(): BundleGroup[] {
@@ -141,7 +175,13 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
           : 'No bundles in the local git sync folder yet';
         return [new MessageNode(text)];
       }
-      return this.groupBy === 'device' ? this.buildDeviceNodes() : this.buildProjectNodes(this.groups);
+      const visible = this.visibleGroups();
+      if (visible.length === 0) {
+        return [new MessageNode(`No sessions match "${this.filter}"`, 'search',
+          'Clear the filter with the ✕ button in the panel title',
+          { command: 'claudeContextSync.clearRemoteFilter', title: 'Clear filter' })];
+      }
+      return this.groupBy === 'device' ? this.buildDeviceNodes(visible) : this.buildProjectNodes(visible);
     }
 
     if (element instanceof RemoteDeviceNode) {
@@ -160,9 +200,9 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   }
 
   /** Device > Project > Session; sessions without device metadata go to "(unknown device)". */
-  private buildDeviceNodes(): RemoteDeviceNode[] {
+  private buildDeviceNodes(source: BundleGroup[]): RemoteDeviceNode[] {
     const map = new Map<string, BundleGroup[]>();
-    for (const g of this.groups) {
+    for (const g of source) {
       const key = g.device || '';
       if (!map.has(key)) { map.set(key, []); }
       map.get(key)!.push(g);

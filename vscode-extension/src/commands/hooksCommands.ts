@@ -17,7 +17,7 @@ export function registerHooksCommands(
       const result = await runner.run(['hooks-install', '--force']);
       if (result.exitCode === 0) {
         vscode.window.showInformationMessage(
-          'Claude Sync: Hooks installed. Sessions will sync automatically on open/close.'
+          'Claude Sync: Hook installed. Sessions are pushed automatically when a Claude session ends (pulling stays manual).'
         );
       } else {
         vscode.window.showErrorMessage('Claude Sync: Failed to install hooks. Check output log.');

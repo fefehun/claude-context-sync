@@ -27,6 +27,7 @@ export interface LocalBundle {
   timestamp: string;       // "YYYYMMDD-HHmmss" or ""
   timestampDisplay: string; // "2026-03-08 18:43" or ""
   fullPath: string;
+  size: number;             // bytes
   device: string;           // from the {bundle}.meta.json sidecar, "" if missing
   sessionName: string;      // from the {bundle}.meta.json sidecar, "" if missing
 }
@@ -70,6 +71,7 @@ function parseBundle(filename: string, fullPath: string, projectFolder: string):
     timestamp,
     timestampDisplay: timestamp ? parseTimestamp(timestamp) : '(no date)',
     fullPath,
+    size: (() => { try { return fs.statSync(fullPath).size; } catch { return 0; } })(),
     ...readMeta(fullPath)
   };
 }
@@ -195,6 +197,8 @@ export function groupBundles(bundles: LocalBundle[]): BundleGroup[] {
       sessionName,
       device: items[0]?.device ?? '',
       sessionId: items[0]?.sessionId,
+      totalSize: items.reduce((n, b) => n + (b.size || 0), 0),
+      latestIso: items[0]?.timestamp ?? '',
       versions
     });
   }

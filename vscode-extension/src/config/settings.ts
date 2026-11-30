@@ -70,7 +70,13 @@ export function getServerToken(): string {
 export function getWatchArgs(): string[] {
   const idle = Math.max(1, cfg().get<number>('autoSyncIdleMinutes', 5));
   const interval = Math.max(1, cfg().get<number>('autoSyncMinIntervalMinutes', 30));
-  return ['--idle-minutes', String(idle), '--min-interval-minutes', String(interval)];
+  const args = ['--idle-minutes', String(idle), '--min-interval-minutes', String(interval)];
+  if (isIncludeSubagents()) { args.push('--with-subagents'); }
+  return args;
+}
+
+export function isIncludeSubagents(): boolean {
+  return cfg().get<boolean>('includeSubagents', false);
 }
 
 export function isAutoSync(): boolean {
