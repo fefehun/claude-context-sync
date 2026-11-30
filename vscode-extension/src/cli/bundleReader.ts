@@ -27,6 +27,21 @@ export interface LocalBundle {
   timestamp: string;       // "YYYYMMDD-HHmmss" or ""
   timestampDisplay: string; // "2026-03-08 18:43" or ""
   fullPath: string;
+  device: string;           // from the {bundle}.meta.json sidecar, "" if missing
+  sessionName: string;      // from the {bundle}.meta.json sidecar, "" if missing
+}
+
+/** Read the optional metadata sidecar written next to a bundle by newer CLIs. */
+function readMeta(bundlePath: string): { device: string; sessionName: string } {
+  try {
+    const data = JSON.parse(fs.readFileSync(bundlePath + '.meta.json', 'utf8'));
+    return {
+      device: typeof data?.device === 'string' ? data.device : '',
+      sessionName: typeof data?.session_name === 'string' ? data.session_name : ''
+    };
+  } catch {
+    return { device: '', sessionName: '' };
+  }
 }
 
 function isBundleFile(name: string): boolean {
@@ -54,7 +69,8 @@ function parseBundle(filename: string, fullPath: string, projectFolder: string):
     projectFolder,
     timestamp,
     timestampDisplay: timestamp ? parseTimestamp(timestamp) : '(no date)',
-    fullPath
+    fullPath,
+    ...readMeta(fullPath)
   };
 }
 
@@ -163,16 +179,21 @@ export function groupBundles(bundles: LocalBundle[]): BundleGroup[] {
       letter: String.fromCharCode(97 + i), // a, b, c...
       timestamp: b.timestampDisplay,
       filename: b.filename,
-      isLatest: i === 0
+      isLatest: i === 0,
+      device: b.device
     }));
 
     const projectFolder = items.find(b => b.projectFolder)?.projectFolder ?? '';
+    // Newest version that carries a session name (metadata sidecar)
+    const sessionName = items.find(b => b.sessionName)?.sessionName ?? '';
 
     groups.push({
       index: index++,
       sessionPrefix: prefix,
       projectFolder,
       firstPrompt: '',  // not available from filesystem — would need to read bundle JSON
+      sessionName,
+      device: items[0]?.device ?? '',
       versions
     });
   }

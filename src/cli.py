@@ -112,10 +112,36 @@ def _group_bundles(bundles: list, labels: dict) -> list:
             "project_folder": project_folder,
             "label": label,
             "versions": versions,
+            # Metadata: newest version that has a name; device of the latest version
+            "session_name": next((v.get("session_name") for v in versions if v.get("session_name")), ""),
+            "device": latest.get("device", ""),
         })
 
     result.sort(key=lambda g: (g["project_folder"], g["session_prefix"]))
     return result
+
+
+def _print_git_groups(groups: list) -> None:
+    """Print grouped git bundles (used by sync-list and the sync-pull picker)."""
+    for i, group in enumerate(groups, 1):
+        project_display = group["project_folder"] or "(sem-projeto)"
+        # Prefer the session name from metadata, fall back to the commit label
+        name = group.get("session_name") or (
+            _extract_first_prompt(group["label"]) if group["label"] else "")
+        header = f"[{i}] {group['session_prefix']} — {project_display}"
+        if group.get("device"):
+            header += f"  [{group['device']}]"
+        if name:
+            header += f"  |  {name}"
+        click.echo(header)
+
+        for j, v in enumerate(group["versions"]):
+            sub = chr(ord("a") + j)
+            ts_display = _format_timestamp(v["timestamp"]) if v["timestamp"] else "(no date)"
+            latest_tag = "  <- latest" if j == 0 else ""
+            device = f"  [{v['device']}]" if v.get("device") else ""
+            click.echo(f"    [{sub}] {ts_display}{device}  {v['filename']}{latest_tag}")
+        click.echo()
 
 
 def _format_server_bundle(b: dict) -> str:
@@ -619,7 +645,8 @@ def _push_single(session_id: str, resolved_repo: str, compress: bool, encrypt: b
     else:
         # Git mode
         git_sync = GitSync(repo_url=resolved_repo)
-        dest = git_sync.push_bundle(final_output, session_id, label=label, project_name=project_name)
+        dest = git_sync.push_bundle(final_output, session_id, label=label, project_name=project_name,
+                                    metadata=bundle_meta)
         try:
             git_sync.save_local_backup(final_output, session_id[:8], project_name=project_name)
         except Exception:
@@ -831,7 +858,8 @@ def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, ve
                 click.echo(f"\nPushing to Git repository: {resolved_repo}")
             logger.log_app(f"Pushing to {resolved_repo}...")
             git_sync = GitSync(repo_url=resolved_repo)
-            dest = git_sync.push_bundle(final_output, session_id, label=label, project_name=project_name)
+            dest = git_sync.push_bundle(final_output, session_id, label=label, project_name=project_name,
+                                    metadata=bundle_meta)
             logger.log_app(f"Git push OK: {Path(dest).name}")
             # Save local backup (silent — does not affect the main flow on failure)
             try:
@@ -1030,20 +1058,7 @@ def sync_pull(session_id_prefix, repo, force, project_path, latest, auto, verbos
             groups = _group_bundles(bundles, labels)
 
             click.echo(f"Available sessions in repository:\n")
-            for i, group in enumerate(groups, 1):
-                project_display = group["project_folder"] or "(sem-projeto)"
-                first_prompt = _extract_first_prompt(group["label"]) if group["label"] else ""
-                header = f"[{i}] {group['session_prefix']} — {project_display}"
-                if first_prompt:
-                    header += f"  |  {first_prompt}"
-                click.echo(header)
-
-                for j, v in enumerate(group["versions"]):
-                    sub = chr(ord("a") + j)
-                    ts_display = _format_timestamp(v["timestamp"]) if v["timestamp"] else "(no date)"
-                    latest_tag = "  <- latest" if j == 0 else ""
-                    click.echo(f"    [{sub}] {ts_display}  {v['filename']}{latest_tag}")
-                click.echo()
+            _print_git_groups(groups)
 
             raw_choice = click.prompt(
                 "Choose session [number] or [number+letter] for specific version (e.g. 1, 2a, 2b)"
@@ -1200,20 +1215,7 @@ def sync_list(repo):
 
         click.echo(f"Found {len(bundles)} bundle(s) in {len(groups)} session(s):\n")
 
-        for i, group in enumerate(groups, 1):
-            project_display = group["project_folder"] or "(sem-projeto)"
-            first_prompt = _extract_first_prompt(group["label"]) if group["label"] else ""
-            header = f"[{i}] {group['session_prefix']} — {project_display}"
-            if first_prompt:
-                header += f"  |  {first_prompt}"
-            click.echo(header)
-
-            for j, v in enumerate(group["versions"]):
-                sub = chr(ord("a") + j)
-                ts_display = _format_timestamp(v["timestamp"]) if v["timestamp"] else "(no date)"
-                latest_tag = "  <- latest" if j == 0 else ""
-                click.echo(f"    [{sub}] {ts_display}  {v['filename']}{latest_tag}")
-            click.echo()
+        _print_git_groups(groups)
 
         click.echo(f"To import a session:")
         click.echo(f"  claude-sync sync-pull <session-prefix>")

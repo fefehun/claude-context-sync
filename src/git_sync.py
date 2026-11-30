@@ -9,6 +9,7 @@ v0.5.0: Bundles are organized in per-project subfolders inside the repo.
 """
 
 import gzip
+import json
 import re
 import shutil
 import subprocess
@@ -55,6 +56,18 @@ def _is_bundle(name: str) -> bool:
         or name.endswith(".bundle.gz")
         or name.endswith(".bundle.gz.enc")
     )
+
+
+META_SUFFIX = ".meta.json"
+
+
+def _read_meta(bundle_path: Path) -> Dict:
+    """Return a bundle's metadata sidecar ({bundle}.meta.json), or {} if missing/invalid."""
+    try:
+        data = json.loads(bundle_path.with_name(bundle_path.name + META_SUFFIX).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
 
 
 class GitSync:
@@ -140,7 +153,8 @@ class GitSync:
         bundle_path: str,
         session_id: str,
         label: str = "",
-        project_name: str = ""
+        project_name: str = "",
+        metadata: Optional[Dict] = None
     ) -> str:
         """
         Copy a bundle to the repository (in a per-project subfolder) and commit + push.
@@ -153,6 +167,8 @@ class GitSync:
             session_id: Session UUID (used in the commit message)
             label: Optional descriptive text for the commit message
             project_name: Human-readable project name (will be sanitized into a folder name)
+            metadata: Optional device / session name metadata, written next to the
+                      bundle as {bundle}.meta.json (ignored by older clients)
 
         Returns:
             Absolute path to the bundle in the repository
@@ -172,6 +188,11 @@ class GitSync:
 
         # Files to stage with plain git add (new/untracked files)
         files_to_add = [f"{folder}/{src.name}"]
+
+        if metadata:
+            meta_dest = dest_dir / (src.name + META_SUFFIX)
+            meta_dest.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+            files_to_add.append(f"{folder}/{meta_dest.name}")
 
         # Lazy migration: move old flat-root bundles for this session into the project folder
         for old_file in list(self.local_dir.iterdir()):
@@ -200,8 +221,19 @@ class GitSync:
         if label:
             commit_msg += f" | {label}"
 
+        # Device / session name go into the commit body, so the subject line
+        # (parsed by older clients for labels) keeps its original format.
+        commit_cmd = ["git", "commit", "-m", commit_msg]
+        body = []
+        if metadata and metadata.get("device"):
+            body.append(f"Device: {metadata['device']}")
+        if metadata and metadata.get("session_name"):
+            body.append(f"Session: {metadata['session_name']}")
+        if body:
+            commit_cmd += ["-m", "\n".join(body)]
+
         self._run(["git", "add", "--"] + files_to_add)
-        self._run(["git", "commit", "-m", commit_msg])
+        self._run(commit_cmd)
         self._run(["git", "push"])
 
         return str(dest)
@@ -269,6 +301,8 @@ class GitSync:
             project_folder  - subfolder name, "" if in the flat root
             session_id_prefix - first 8 hex chars of the UUID in the filename
             timestamp       - "YYYYMMDD-HHMMSS" or "" if not present
+            device          - device the bundle was pushed from ("" if unknown)
+            session_name    - readable session name ("" if unknown)
 
         Sorted by (project_folder, session_id_prefix, timestamp).
         """
@@ -281,6 +315,7 @@ class GitSync:
                 return
             uuid_match = _UUID_RE.search(f.name)
             ts_match = _TS_RE.search(f.name)
+            meta = _read_meta(f)
             bundles.append({
                 "path": str(f),
                 "relative": str(f.relative_to(self.local_dir)).replace("\\", "/"),
@@ -288,6 +323,9 @@ class GitSync:
                 "project_folder": project_folder,
                 "session_id_prefix": uuid_match.group(1)[:8] if uuid_match else f.name[:8],
                 "timestamp": ts_match.group(1) if ts_match else "",
+                # Optional metadata ("" for bundles pushed by older clients)
+                "device": meta.get("device", ""),
+                "session_name": meta.get("session_name", ""),
             })
 
         # Flat root (backward compat)
