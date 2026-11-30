@@ -652,7 +652,7 @@ claude-sync sync-pull [SESSION_ID_PREFIX] [--repo URL] [--force] [--project-path
 | `--repo` | Git repository URL (optional if set with `claude-sync repo`) |
 | `--force` | Overwrite the session if it already exists locally |
 | `--project-path` | Local project path on this device (default: current directory) |
-| `--latest` | Pull the most recently pushed bundle — used by `SessionStart` hooks |
+| `--latest` | Pull the most recently pushed bundle |
 | `--all` | Pull the latest version of every session in the repository at once |
 | `--auto` | Non-interactive mode for hooks — no prompts, errors logged to `hook.log` |
 | `--verbose` | Write detailed steps to `~/.claude-context-sync/logs/app.log` |
