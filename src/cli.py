@@ -12,7 +12,7 @@ Available commands:
 - sync-push: Export session and push to Git repository
 - sync-pull: Pull bundle from Git repository and import
 - sync-list: List bundles available in Git repository
-- hooks-install: Install automatic SessionEnd/SessionStart hooks in Claude Code
+- hooks-install: Install the automatic SessionEnd push hook in Claude Code (no auto pull)
 - hooks-uninstall: Remove automatic hooks from Claude Code
 - crypto-setup: Configure encryption passphrase for automatic encrypted sync
 - watch: File watcher daemon — auto-push sessions when .jsonl files change
@@ -627,6 +627,19 @@ def _session_fingerprint(jsonl: Path) -> dict:
     return {"mtime": st.st_mtime, "size": st.st_size}
 
 
+def _session_unchanged_since_push(exporter, session_id: str) -> bool:
+    """True if the session file has the same size/mtime as at its last push to the current target."""
+    project_dir = exporter.find_project_by_session(session_id)
+    if not project_dir:
+        return False
+    prev = _load_push_state().get(_push_target(), {}).get(session_id)
+    try:
+        fp = _session_fingerprint(Path(project_dir) / f"{session_id}.jsonl")
+    except OSError:
+        return False
+    return bool(prev) and prev.get("size") == fp["size"] and prev.get("mtime") == fp["mtime"]
+
+
 def _record_push(session_id: str, project_dir: Optional[Path]) -> None:
     """Remember the session file's size/mtime after a successful push (best effort)."""
     import json as _json
@@ -815,8 +828,10 @@ def _push_all_projects(repo, compress: bool, encrypt: bool, verbose: bool,
               help='With --all-projects: only this Claude project folder (as shown by `list` under "Project:")')
 @click.option('--force-all', is_flag=True, default=False,
               help='With --all-projects: also push sessions that are unchanged since their last push')
+@click.option('--if-changed', is_flag=True, default=False,
+              help='Single session: skip the push if the session is unchanged since its last push (used by watch)')
 def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, verbose, push_all,
-              push_all_projects, only_project_dir, force_all):
+              push_all_projects, only_project_dir, force_all, if_changed):
     """Export session and push to Git repository.
 
     If SESSION_ID is omitted, lists sessions in the current project directory
@@ -916,6 +931,13 @@ def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, ve
 
             session_id = sessions[choice - 1]['sessionId']
             click.echo()
+
+        if if_changed and _session_unchanged_since_push(exporter, session_id):
+            if auto:
+                logger.log_hook("sync-push", session_id, "SKIPPED (unchanged)")
+            else:
+                click.echo(f"[--] {session_id[:8]} unchanged since its last push — skipped")
+            return
 
         # Default output name includes session-id + timestamp to avoid collisions
         # Bundle is written to a temp directory to avoid polluting the project folder
@@ -1066,7 +1088,7 @@ def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, ve
 @click.option('--force', is_flag=True, help='Overwrite existing session')
 @click.option('--project-path', default=None,
               help='Local project path on this device (default: current directory)')
-@click.option('--latest', is_flag=True, default=False, help='Pull the most recently pushed bundle (used by SessionStart hooks)')
+@click.option('--latest', is_flag=True, default=False, help='Pull the most recently pushed bundle')
 @click.option('--auto', is_flag=True, default=False, help='Non-interactive mode for hooks: no prompts, errors go to log file')
 @click.option('--verbose', is_flag=True, default=False, help='Write detailed output to ~/.claude-context-sync/logs/app.log')
 @click.option('--all', 'pull_all', is_flag=True, default=False, help='Pull all available bundles from the repository (latest version of each session)')
@@ -1080,7 +1102,7 @@ def sync_pull(session_id_prefix, repo, force, project_path, latest, auto, verbos
     Choose a session with [N] (latest version) or [Na] / [Nb] (specific version).
 
     Use --all to pull every session available in the repository at once.
-    Use --latest to pull the most recently pushed bundle (used by SessionStart hooks).
+    Use --latest to pull the most recently pushed bundle.
     Use --auto for hook mode (non-interactive, logs errors to hook.log).
     """
     if verbose:
@@ -1486,10 +1508,11 @@ def inbox_cmd(pull_share_id, project_path):
 @click.option('--force', is_flag=True, default=False,
               help='Overwrite existing hooks with the current version')
 def hooks_install(force):
-    """Install automatic sync hooks in Claude Code (SessionEnd + SessionStart).
+    """Install the automatic push hook in Claude Code (SessionEnd).
 
-    After running this command, sessions will be pushed automatically when you
-    close a Claude conversation and pulled when you open Claude Code.
+    After running this command, sessions are pushed automatically when you close
+    a Claude conversation. There is no automatic pull (it could overwrite local
+    sessions); an old SessionStart pull hook is removed. Pull manually instead.
 
     If hooks are already installed, shows their current commands without modifying
     anything. Use --force to update them to the current version.
@@ -1503,6 +1526,9 @@ def hooks_install(force):
         installed = [e for e, s in results.items() if s == "installed"]
         updated = [e for e, s in results.items() if s == "updated"]
         already = [e for e, s in results.items() if s == "already_installed"]
+
+        if results.get("SessionStart") == "removed":
+            click.echo("[OK] Removed the old automatic pull hook (SessionStart) — pull manually from now on")
 
         # Case 1: all already installed, no --force
         if already and not installed and not updated:
@@ -1529,7 +1555,7 @@ def hooks_install(force):
         click.echo(f"Backup saved to:      ~/.claude/settings.json.bak")
         click.echo(f"\nFrom now on:")
         click.echo(f"  - When you close a Claude session: sync-push runs automatically")
-        click.echo(f"  - When you open Claude Code:       sync-pull runs automatically")
+        click.echo(f"  - Pulling is manual (extension or: claude-sync sync-pull)")
         click.echo(f"\nTo remove hooks, run: claude-sync hooks-uninstall")
 
     except Exception as e:
@@ -1606,12 +1632,17 @@ def crypto_setup():
 @click.option('--stop', is_flag=True, default=False, help='Stop the background daemon')
 @click.option('--status', is_flag=True, default=False, help='Show watcher status')
 @click.option('--repo', default=None, help='Git repository URL (or use configured default)')
-@click.option('--debounce', default=30, show_default=True, help='Seconds to wait after last change before pushing')
-def watch(daemon, stop, status, repo, debounce):
-    """Watch for session changes and auto-push to Git.
+@click.option('--idle-minutes', default=5.0, show_default=True,
+              help='Push a session only after it has been idle this long')
+@click.option('--min-interval-minutes', default=30.0, show_default=True,
+              help='Push the same session at most once per this many minutes')
+@click.option('--debounce', default=None, type=float, help='Deprecated: idle time in seconds (overrides --idle-minutes)')
+def watch(daemon, stop, status, repo, idle_minutes, min_interval_minutes, debounce):
+    """Watch for session changes and auto-push them.
 
-    Monitors ~/.claude/projects/**/*.jsonl for modifications.
-    After DEBOUNCE seconds of inactivity, automatically runs sync-push.
+    Monitors ~/.claude/projects/*/*.jsonl for modifications. A changed session
+    is pushed after IDLE minutes without changes, at most once per MIN-INTERVAL
+    minutes per session, and only if it changed since its last push.
 
     \b
     Examples:
@@ -1681,7 +1712,10 @@ def watch(daemon, stop, status, repo, debounce):
         import subprocess as _sp
         from .watcher import _resolve_executable as _rex
         exe = _rex()
-        args = [exe, "watch", "--debounce", str(debounce)]
+        args = [exe, "watch", "--idle-minutes", str(idle_minutes),
+                "--min-interval-minutes", str(min_interval_minutes)]
+        if debounce is not None:
+            args += ["--debounce", str(debounce)]
         if repo_url:
             args += ["--repo", repo_url]
         proc = _sp.Popen(args, stdout=_sp.DEVNULL, stderr=_sp.DEVNULL,
@@ -1697,13 +1731,16 @@ def watch(daemon, stop, status, repo, debounce):
 
     # Foreground mode
     write_pid()
-    click.echo(f"[OK] Watching ~/.claude/projects/ (debounce {debounce}s)")
+    idle_seconds = debounce if debounce is not None else idle_minutes * 60
+    click.echo(f"[OK] Watching ~/.claude/projects/ (idle {idle_seconds:.0f}s, "
+               f"min interval {min_interval_minutes:g} min per session)")
     click.echo(f"     Ctrl-C to stop")
     if repo_url:
         click.echo(f"     Repo: {repo_url}")
     click.echo()
     try:
-        watcher = SessionWatcher(repo_url=repo_url, debounce_seconds=debounce)
+        watcher = SessionWatcher(repo_url=repo_url, debounce_seconds=idle_seconds,
+                                 min_interval_seconds=min_interval_minutes * 60)
         watcher.start(blocking=True)
     finally:
         clear_pid()

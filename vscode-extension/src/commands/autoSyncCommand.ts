@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { CliRunner } from '../cli/cliRunner';
-import { isAutoSync, setAutoSync } from '../config/settings';
+import { getWatchArgs, isAutoSync, setAutoSync } from '../config/settings';
 
 export function registerAutoSyncCommand(
   context: vscode.ExtensionContext,
@@ -13,7 +13,7 @@ export function registerAutoSyncCommand(
       const next = !current;
 
       if (next) {
-        const result = await runner.run(['watch', '--daemon']);
+        const result = await runner.run(['watch', '--daemon', ...getWatchArgs()]);
         if (result.exitCode !== 0) {
           vscode.window.showErrorMessage('Claude Sync: Failed to start file watcher. Check output for details.');
           return;

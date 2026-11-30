@@ -11,6 +11,25 @@ from pathlib import Path
 from typing import Dict, Optional
 
 
+# Per-user config location (since 0.7.0). It used to live next to the code
+# (<install>/config/path_mappings.json), which the bundled single-file binary
+# extracts to a temporary directory on every run, so settings were lost.
+USER_CONFIG_DIR = Path.home() / ".claude-context-sync"
+LEGACY_CONFIG = Path(__file__).parent.parent / "config" / "path_mappings.json"
+
+
+def default_config_path() -> Path:
+    """Return ~/.claude-context-sync/path_mappings.json, migrating a legacy config once."""
+    path = USER_CONFIG_DIR / "path_mappings.json"
+    if not path.exists() and LEGACY_CONFIG.exists():
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(LEGACY_CONFIG.read_text(encoding="utf-8"), encoding="utf-8")
+        except OSError:
+            return LEGACY_CONFIG
+    return path
+
+
 class PathTransformer:
     """Converts absolute paths to portable template variables and back"""
 
@@ -22,9 +41,7 @@ class PathTransformer:
             config_path: Path to path_mappings.json (optional, uses default if None)
         """
         if config_path is None:
-            # Use default config in the project directory
-            project_root = Path(__file__).parent.parent
-            config_path = project_root / "config" / "path_mappings.json"
+            config_path = default_config_path()
 
         self.config_path = Path(config_path)
         self.mappings = self._load_mappings()

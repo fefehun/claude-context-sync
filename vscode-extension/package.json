@@ -83,6 +83,20 @@
           "default": false,
           "description": "Automatically sync sessions in the background using the file watcher daemon.",
           "scope": "machine"
+        },
+        "claudeContextSync.autoSyncIdleMinutes": {
+          "type": "number",
+          "default": 5,
+          "minimum": 1,
+          "description": "Auto Sync: push a session only after it has been idle (no changes) for this many minutes.",
+          "scope": "machine"
+        },
+        "claudeContextSync.autoSyncMinIntervalMinutes": {
+          "type": "number",
+          "default": 30,
+          "minimum": 1,
+          "description": "Auto Sync: push the same session at most once per this many minutes (big sessions are uploaded in full each time).",
+          "scope": "machine"
         }
       }
     },

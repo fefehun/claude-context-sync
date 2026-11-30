@@ -66,6 +66,13 @@ export function getServerToken(): string {
   return cfg().get<string>('serverToken', '');
 }
 
+/** Arguments for `claude-sync watch` from the Auto Sync settings. */
+export function getWatchArgs(): string[] {
+  const idle = Math.max(1, cfg().get<number>('autoSyncIdleMinutes', 5));
+  const interval = Math.max(1, cfg().get<number>('autoSyncMinIntervalMinutes', 30));
+  return ['--idle-minutes', String(idle), '--min-interval-minutes', String(interval)];
+}
+
 export function isAutoSync(): boolean {
   return cfg().get<boolean>('autoSync', false);
 }

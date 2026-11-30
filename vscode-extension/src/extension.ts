@@ -10,7 +10,7 @@ import { registerConfigCommands } from './commands/configCommands';
 import { registerHooksCommands } from './commands/hooksCommands';
 import { registerRestoreBackupCommand } from './commands/restoreBackupCommand';
 import { registerAutoSyncCommand, AutoSyncStatusBar } from './commands/autoSyncCommand';
-import { getCliPath, getServerUrl, getServerToken, isAutoSync, isSetupCompleted } from './config/settings';
+import { getCliPath, getServerUrl, getServerToken, getWatchArgs, isAutoSync, isSetupCompleted } from './config/settings';
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const outputChannel = vscode.window.createOutputChannel('Claude Sync');
@@ -67,6 +67,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       } else if (e.affectsConfiguration('claudeContextSync.deviceName')) {
         localTree.refresh();
       }
+      if ((e.affectsConfiguration('claudeContextSync.autoSyncIdleMinutes') ||
+           e.affectsConfiguration('claudeContextSync.autoSyncMinIntervalMinutes')) && isAutoSync()) {
+        outputChannel.appendLine('Auto Sync intervals changed: restarting the watcher');
+        await runner.run(['watch', '--stop']).catch(() => undefined);
+        await runner.run(['watch', '--daemon', ...getWatchArgs()]).catch(() => undefined);
+      }
     })
   );
 
@@ -84,7 +90,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   // If autoSync was ON when VSCode closed, restart the daemon
   if (isAutoSync()) {
-    runner.run(['watch', '--daemon']).catch(() => {});
+    runner.run(['watch', '--daemon', ...getWatchArgs()]).catch(() => {});
   }
 
   // Register all commands
