@@ -152,8 +152,11 @@ class PathTransformer:
         for var, value in mapping.items():
             result = result.replace(f"${{{var}}}", value)
 
-        # Convert to OS path separators
-        result = result.replace("/", "\\")
+        # Convert to this OS's path separators: only Windows uses backslashes
+        # (unchanged behaviour there). Converting unconditionally broke every
+        # cwd on Linux/macOS ("/home/u/x" -> "\\home\\u\\x").
+        if os.sep == "\\":
+            result = result.replace("/", "\\")
 
         return result
 
