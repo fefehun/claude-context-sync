@@ -265,9 +265,13 @@ Because the session ID never changes, syncing the latest state of a conversation
 # PC 1 — update the bundle in the repo with the latest messages
 claude-sync sync-push --compress
 
-# PC 2 — pull the updated version (use --force since the session already exists locally)
-claude-sync sync-pull --force
+# PC 2 — the session already exists locally, so choose how to take the update:
+claude-sync sync-pull 097f3474 --save-local-first   # keep PC 2's local state on the remote (tagged), then update
+claude-sync sync-pull 097f3474 --as-copy            # or: add the update next to the local session
+claude-sync sync-pull 097f3474 --force              # or: just overwrite (local backup only)
 ```
+
+See [Handing a session over between machines](#handing-a-session-over-between-machines) for tags and the "based on" history.
 
 ---
 
@@ -522,6 +526,8 @@ claude-sync config --device-id DEVICE_ID --projects-path PATH [OPTIONS]
 | `--claude-dir` | .claude directory path (default: ~/.claude) |
 | `--set-current` | Set this device as the current one |
 
+The configuration (devices, path mappings, current device, default repository) is stored in `~/.claude-context-sync/path_mappings.json` (since 0.7.0; an older `config/path_mappings.json` next to the program is migrated automatically). The current device is also the device name sent with pushes (unless `CLAUDE_SYNC_DEVICE` is set).
+
 ```bash
 # Windows
 claude-sync config --device-id desktop --projects-path "C:/Users/<username>/Documents/projects" --set-current
@@ -602,129 +608,147 @@ The URL is saved in `config/path_mappings.json` and can be overwritten at any ti
 
 ### `claude-sync sync-push`
 
-Export a session and push it to the Git repository.
+Export a session and push it to the central server or the Git repository (the same behaviour in both modes).
 
 ```bash
-claude-sync sync-push [SESSION_ID] [--session UUID] [--repo URL] [--output NAME] [--compress] [--encrypt] [--all] [--auto] [--verbose]
+claude-sync sync-push [SESSION_ID] [--session UUID] [--compress] [--encrypt] [--tag TEXT]
+                      [--check-divergence | --allow-diverged] [--with-subagents] [--if-changed]
+                      [--all | --all-projects [--project-dir NAME] [--force-all]]
+                      [--repo URL] [--auto] [--verbose]
 ```
 
 | Option/Argument | Description |
 |---|---|
 | `SESSION_ID` | Session UUID (optional — if omitted, lists sessions in the current project) |
-| `--session UUID` | Alternative to positional argument — useful for scripts and hooks |
-| `--repo` | Git repository URL (optional if set with `claude-sync repo`) |
-| `--output` | Bundle filename (default: `<session-id>.bundle`) |
-| `--compress` | Compress with gzip |
-| `--encrypt` | Encrypt bundle with AES-256-GCM (prompts for passphrase, or uses saved key) |
-| `--all` | Push every session found in the current project directory at once |
+| `--session UUID` | Alternative to the positional argument — used by hooks and the extension |
+| `--compress` | Compress with gzip (recommended) |
+| `--encrypt` | Encrypt the bundle with AES-256-GCM (saved passphrase, or prompts) |
+| `--tag TEXT` | Tag the pushed version; tagged versions are kept forever (see `sync-tag`) |
+| `--check-divergence` | Don't push (exit code **4**) if another device pushed a newer version of this session since this machine last pushed/pulled it |
+| `--allow-diverged` | Push anyway; the version is marked as a parallel branch (⑂) |
+| `--with-subagents` | Also include the subagent transcripts (`<session>/subagents/*`; can be large) |
+| `--if-changed` | Skip the push if the session is unchanged since its last push/pull (used by `watch`) |
+| `--all` | Push every session of the current project directory |
+| `--all-projects` | Push the sessions of **all** projects; sessions unchanged since their last push/pull are skipped; prints a summary (pushed / unchanged / failed / diverged) |
+| `--project-dir NAME` | With `--all-projects`: only this Claude project folder (as shown by `list` under "Project:") |
+| `--force-all` | With `--all-projects`: also push unchanged sessions |
+| `--repo` | Git repository URL (Git mode; optional if set with `claude-sync repo`) |
 | `--auto` | Non-interactive mode for hooks — no prompts, errors logged to `hook.log` |
 | `--verbose` | Write detailed steps to `~/.claude-context-sync/logs/app.log` |
 
-**Without session ID — interactive picker from current project:**
+Every pushed version records:
+- the **device name** (`CLAUDE_SYNC_DEVICE`, else the configured device, else the hostname),
+- a readable **session name** (your `/rename` title, Claude's AI title, the summary, or the first prompt),
+- the **parent version** it is based on (the version this machine last pushed or pulled) — shown as "based on …",
+- the client version.
+
+In an interactive terminal, a push over a newer version from another device asks for confirmation. Version file names are `<session-id>_<YYYYMMDD-HHMMSS>-<ms>.bundle.gz` (the millisecond suffix keeps two pushes within the same second apart; older clients still parse them).
+
+**Without session ID — interactive picker from the current project:**
 
 ```bash
-cd C:/projects/my-app
+cd ~/projects/my-app
 claude-sync sync-push --compress
 ```
 
-Output:
-```
-Sessions in current project (my-app):
-
-  [1] 097f3474  2026-02-20  Fix the authentication bug in login
-  [2] bedcc029  2026-02-18  Implement dashboard main page
-
-Choose session number: 1
-```
-
-**With session ID — direct (no listing):**
+**Push everything that changed:**
 
 ```bash
-claude-sync sync-push 097f3474-8974-4405-98c0-b70d4bf920d5 --compress
+claude-sync sync-push --all-projects --compress
+# Pushing 3 session(s) to http://192.168.0.220:18800 (15 unchanged, skipped)
+# [1/3] 097f3474  -home-me-projects-my-app  (0.4 MB)
+# ...
+# [SUMMARY] pushed: 3, unchanged: 15, failed: 0
 ```
 
-The Git commit generated includes the project name and first prompt as a description:
+**Push with a tag:**
+
+```bash
+claude-sync sync-push --session 097f3474-8974-4405-98c0-b70d4bf920d5 --compress --tag "working login"
 ```
-sync: session 097f3474 | my-app | Fix the authentication bug in login
-```
+
+In Git mode the commit subject keeps the original format (`sync: session 097f3474 | my-app | Fix the authentication bug`); device and session name go into the commit body and into `<bundle>.meta.json`.
 
 ---
 
 ### `claude-sync sync-pull`
 
-Pull a bundle from the Git repository and import the session.
+Pull a session version from the server or the Git repository and import it (the same behaviour in both modes).
+
+**Since 0.8.0 a pull never overwrites a local session by default.** If the session already exists on this machine (in any project), the pull stops with exit code **3** unless you choose `--save-local-first`, `--as-copy` or `--force`.
 
 ```bash
-claude-sync sync-pull [SESSION_ID_PREFIX] [--repo URL] [--force] [--project-path PATH] [--latest] [--all] [--auto] [--verbose]
+claude-sync sync-pull [SESSION_ID_PREFIX] [--bundle-file FILE | --tag TEXT | --latest | --all]
+                      [--save-local-first | --as-copy [--copy-label TEXT] | --force]
+                      [--project-path PATH] [--repo URL] [--auto] [--verbose]
 ```
 
 | Option/Argument | Description |
 |---|---|
-| `SESSION_ID_PREFIX` | First 8 chars of the session ID (optional — if omitted, lists bundles to choose from) |
-| `--repo` | Git repository URL (optional if set with `claude-sync repo`) |
-| `--force` | Overwrite the session if it already exists locally |
+| `SESSION_ID_PREFIX` | First 8+ characters of the session ID; pulls the session's **latest** version (if omitted: interactive picker) |
+| `--bundle-file FILE` | Pull this exact version |
+| `--tag TEXT` | Pull the version with this tag |
+| `--latest` | Pull the most recently pushed version of any session |
+| `--all` | Pull the latest version of every session; sessions that exist locally are **skipped** (listed at the end) unless `--force` or `--as-copy` |
+| `--save-local-first` | If the session exists locally: first push the local state as a tagged, kept version ("&lt;device&gt; state before overwrite – date"), then overwrite. Nothing is uploaded if the local copy is unchanged since its last push/pull |
+| `--as-copy` | Import under a **new session ID**; the local session stays untouched; the copy's title gets the tag/device appended, e.g. "Login bug (laptop)" |
+| `--copy-label TEXT` | With `--as-copy`: the label to append to the title |
+| `--force` | Overwrite the local session (a local backup is kept in the project's `backups/` folder) |
+| `--no-overwrite` | Default behaviour since 0.8.0 (kept for compatibility) |
 | `--project-path` | Local project path on this device (default: current directory) |
-| `--latest` | Pull the most recently pushed bundle |
-| `--all` | Pull the latest version of every session in the repository at once |
-| `--auto` | Non-interactive mode for hooks — no prompts, errors logged to `hook.log` |
+| `--repo` | Git repository URL (Git mode) |
+| `--auto` | Non-interactive mode — no prompts, errors logged to `hook.log` |
 | `--verbose` | Write detailed steps to `~/.claude-context-sync/logs/app.log` |
 
-**Without session ID — interactive picker from remote repository:**
+"Saved before overwrite" versions never count as a session's latest version, so other machines keep pulling the real latest work. After a pull this machine remembers which version its copy corresponds to: an untouched pulled session is not pushed again, and its next push is recorded as "based on" that version. The project's Claude memory is merged after the pull (missing files added; differing files saved as `<name>.remote.md`). A local backup copy of every pulled bundle is kept in `~/.claude-context-sync/backups/`.
+
+**Without session ID — interactive grouped picker:**
 
 ```bash
 claude-sync sync-pull
+# [1] 097f3474 — my-app  [laptop]  |  Login bug fix  ·  1 tagged (0.4 MB)
+#     [a] 2026-03-20 18:43  [desktop]  097f3474-..._20260320-184320-511.bundle.gz  <- latest
+#          based on 097f3474-..._20260319-091500-102.bundle.gz
+#     [b] 2026-03-19 09:15  [laptop]  📌 start of desktop  097f3474-..._20260319-091500-102.bundle.gz
+# Choose session [number] or [number+letter] for a specific version (e.g. 1, 2a, 2b): 1
 ```
 
-Output:
-```
-Available bundles in repository:
-
-  [1] 097f3474  my-app | Fix the authentication bug in login
-  [2] bedcc029  my-app | Implement dashboard main page
-
-Choose session number: 1
-```
-
-**With session ID prefix — direct (no listing):**
+**Typical commands:**
 
 ```bash
-claude-sync sync-pull 097f3474
-claude-sync sync-pull 097f3474 --force
-claude-sync sync-pull 097f3474 --project-path "D:/Projects/my-app"
+claude-sync sync-pull 097f3474                          # latest version; refuses if the session exists here
+claude-sync sync-pull 097f3474 --save-local-first       # keep my local state on the remote, then take theirs
+claude-sync sync-pull 097f3474 --tag "start of laptop" --as-copy   # bring back a tagged state next to mine
+claude-sync sync-pull --all                             # everything missing on this machine
 ```
 
 ---
 
 ### `claude-sync sync-list`
 
-List all bundles available in the Git repository, with their labels and IDs for use with `sync-pull`.
+List the sessions on the server / in the Git repository, grouped per session with their versions (the same output in both modes).
 
 ```bash
 claude-sync sync-list [--repo URL]
 ```
 
-```bash
-claude-sync sync-list
-# or with a specific repo:
-claude-sync sync-list --repo git@github.com:user/another-repo.git
-```
-
-Output (Git mode) — device in brackets, then the session name:
+Output:
 ```
 Found 3 bundle(s) in 2 session(s):
 
-[1] 097f3474 — my-app  [laptop]  |  Login bug fix
-    [a] 2026-03-20 18:43  [laptop]  097f3474-..._20260320-184320.bundle.gz  <- latest
-    [b] 2026-03-19 09:15  [desktop]  097f3474-..._20260319-091500.bundle.gz
+[1] 097f3474 — my-app  [desktop]  |  Login bug fix  ·  1 tagged (0.4 MB)
+    [a] 2026-03-20 18:43  [desktop]  097f3474-..._20260320-184320-511.bundle.gz  <- latest
+         based on 097f3474-..._20260319-091500-102.bundle.gz
+    [b] 2026-03-19 09:15  [laptop]  📌 start of desktop  097f3474-..._20260319-091500-102.bundle.gz
 
-[2] bedcc029 — api-server  |  Implement dashboard main page
-    [a] 2026-03-18 10:02  bedcc029-..._20260318-100200.bundle.gz  <- latest
+[2] bedcc029 — api-server  [laptop]  |  Implement dashboard main page
+    [a] 2026-03-18 10:02  [laptop]  bedcc029-..._20260318-100200.bundle.gz  <- latest
 
 To import a session:
   claude-sync sync-pull <session-prefix>
 ```
 
-In server mode each line shows `prefix  date  [device]  project  |  session name`. Bundles pushed by older clients have no device / session name (Git mode falls back to the commit label).
+Markers: `📌 tag` = tagged (kept) version, `⑂` = parallel branch (pushed while another device had pushed a newer version), `(saved before overwrite)` = backup made by `--save-local-first` (never the latest), `based on …` = parent version. Bundles pushed by older clients have no device / session name. If the server is configured but unreachable, the command fails with a clear error (it never silently switches to Git).
 
 ---
 
@@ -739,6 +763,20 @@ claude-sync sync-tag 097f3474 --bundle-file <file> --untag
 ```
 
 Related options: `sync-push --tag "…"`, `sync-pull --tag "…"`, `sync-pull --save-local-first`, `sync-pull --as-copy`, `sync-push --check-divergence` (exit code 4 if another device pushed a newer version) / `--allow-diverged`.
+
+---
+
+### `claude-sync sync-delete`
+
+Delete a session (all versions) or a single version from the server or the Git repository. Local sessions are never touched.
+
+```bash
+claude-sync sync-delete 097f3474                                  # all versions (asks for confirmation)
+claude-sync sync-delete 097f3474 --bundle-file <file>             # one version
+claude-sync sync-delete 097f3474 --yes                            # no confirmation (scripts / extension)
+```
+
+At least 8 characters of the session ID are required. In Git mode the files and their metadata are removed with a commit (`delete: session …`). On the server, admins can also delete any user's sessions from the dashboard.
 
 ---
 
@@ -806,14 +844,15 @@ The daemon monitors `~/.claude/projects/*/*.jsonl`. A changed session is pushed 
 
 ### `claude-sync server-url`
 
-Configure the central server URL. When set, `sync-push`, `sync-pull`, and `sync-list` use HTTP instead of Git.
+Configure the central server URL. When set, `sync-push`, `sync-pull`, `sync-list`, `sync-tag` and `sync-delete` use the server instead of Git.
 
 ```bash
 claude-sync server-url                              # show current URL
 claude-sync server-url https://sync.example.com    # set URL
+claude-sync server-url --clear                      # remove it: back to Git mode (the token is kept)
 ```
 
-Git remains as the fallback if `server-url` is not configured.
+There is no silent fallback: if the server is configured but unreachable, commands fail with an error instead of switching to Git.
 
 ---
 
@@ -854,13 +893,15 @@ List sessions shared with you, or download one.
 claude-sync inbox                                           # list pending shares
 claude-sync inbox --pull SHARE_ID                          # download a shared session
 claude-sync inbox --pull SHARE_ID --project-path PATH      # download to a specific project folder
+claude-sync inbox --pull SHARE_ID --as-copy                # import under a new session id
+claude-sync inbox --pull SHARE_ID --force                  # overwrite the local session
 ```
+
+Like `sync-pull`, it never overwrites a local session by default (exit code 3); use `--as-copy` or `--force`.
 
 ```bash
 claude-sync inbox
 # → [abc123] usuario-a | my-app | 2026-03-20 | "Fix the auth bug"
-
-claude-sync inbox --pull abc123 --project-path "C:/Projects/my-app"
 ```
 
 ---
@@ -940,6 +981,10 @@ Import (laptop):   ${PROJECTS}/my-app
 }
 ```
 
+Optional fields: `session.subagents` (with `--with-subagents`). Older importers ignore unknown fields.
+
+Next to every bundle a small metadata file `<bundle>.meta.json` is stored (on the server and in the Git repo) with `device`, `session_name`, `session_id`, `client_version`, `parent`, `diverged`, `tag` (+ `tagged_at`, `tagged_by`) and `backup`. The bundle itself is unchanged, so older clients keep working.
+
 ### Integrity Validation
 
 Every bundle includes a SHA256 checksum computed over the entire session (messages + file-history + todos). If the file is corrupted or modified during transfer, the import rejects the bundle with an error.
@@ -956,11 +1001,20 @@ claude-sync list   # see available session IDs
 ### "Checksum mismatch"
 Bundle corrupted during transfer. Re-export from the original device.
 
-### "Session already exists"
+### "Session already exists" (exit code 3)
+Since 0.8.0 a pull never overwrites a local session by default. Choose explicitly:
 ```bash
-claude-sync import session.bundle.gz --force
-claude-sync sync-pull 097f3474 --force
+claude-sync sync-pull 097f3474 --save-local-first   # keep the local state on the remote as a tagged version, then overwrite
+claude-sync sync-pull 097f3474 --as-copy            # import next to the local session under a new ID
+claude-sync sync-pull 097f3474 --force              # overwrite (local backup only)
+claude-sync import session.bundle.gz --force        # manual import of a bundle file
 ```
+
+### "Diverged" (exit code 4)
+Another device pushed a newer version of the session since this machine last pushed or pulled it. Pull theirs first (e.g. `--as-copy` or `--save-local-first`), or push anyway with `sync-push --allow-diverged` (the version is marked ⑂).
+
+### "Server … is not reachable"
+The server URL is configured but the server can't be reached. Nothing falls back to Git; try again later, or run `claude-sync server-url --clear` to use Git mode.
 
 ### "Device not found"
 ```bash
@@ -1033,7 +1087,7 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 
 ## Limitations
 
-- No conflict resolution — use sessions alternately between devices (push from A, pull on B, work on B, push from B, pull on A)
+- No automatic merging of two sessions that diverged — the tools warn (⑂) and keep both versions (tags, "save local first", "import as copy"), but combining their content is manual
 - Automatic hooks require `claude-sync` to be on the system PATH — install via `pip install -e .`
 - Requires Git installed and authenticated for Git-based sync
 
@@ -1081,7 +1135,7 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 ### v0.6.0 (current)
 - [x] File watcher daemon (`watch --daemon` / `--stop` / `--status` / `--debounce`)
 - [x] Central server mode — FastAPI server with push/pull/list/delete, token auth, admin dashboard
-- [x] `server-url` command — configure HTTP backend; Git used as fallback when not set
+- [x] `server-url` command — configure HTTP backend; Git is used when no server URL is set
 - [x] `token` command — save/show tokens, create users (admin)
 - [x] `share` command — share a session with a specific user on the server
 - [x] `inbox` command — list and download sessions shared with you
