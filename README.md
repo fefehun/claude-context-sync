@@ -6,7 +6,7 @@
 
 **Claude Context Sync** is a CLI tool that exports and imports Claude Code sessions between devices. It solves the problem of absolute path differences between machines using a smart path-transformation system.
 
-**Current version: 0.7.0** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
+**Current version: 0.8.0** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
 
 **Features:**
 - Full session transfer: messages, file-history, and todos
@@ -28,7 +28,10 @@
 - **File watcher daemon** — auto-push on session change (`watch --daemon`)
 - **Session sharing** — share sessions with other users on the same server (`share` / `inbox`)
 - **Bulk push** — `sync-push --all-projects` pushes every changed session of every project (unchanged ones are skipped)
-- **Safe pull** — never overwrites a local session unless you explicitly choose to; or import the remote one **as a copy** under a new session ID
+- **Safe pull** — never overwrites a local session unless you explicitly choose to; save your local state first (as a tagged version), or import the remote one **as a copy** under a new session ID
+- **Tags = keep** — tag a version ("start of laptop", "working login"); tagged versions are never deleted automatically
+- **Lineage** — every version records which version it was based on; pushing over a newer version from another machine warns you (⑂ parallel versions)
+- **Same behaviour in Git and server mode** — one implementation for both (server-only by nature: users, sharing, dashboard, retention)
 - **Versions and deletion** — the server keeps the newest N versions per session; delete sessions or single versions from the dashboard, the extension or the CLI (`sync-delete`)
 - **Claude memory sync** — per-project `memory/` files travel with your pushes and are merged without overwriting
 - **Device and session names** — every push records which device it came from and a readable session name (your `/rename` title, Claude's auto title, or the first prompt); shown in `sync-list`, the pull picker, the VSCode extension and the server dashboard, in both Git and server mode
@@ -49,7 +52,8 @@ The extension includes the CLI bundled inside — no Python or pip installation 
 
 - **Local Sessions panel** — browse all your Claude Code sessions grouped by project
 - **Remote Bundles panel** — sessions stored on the central server or in your Git repo, labeled "device · session name"; group **by device** or by project, **filter** (name, device, project, ID) and **sort** (latest / name / size); delete a session or a single version
-- **Push / Pull buttons** — push one session, a whole project, or **Push All** (every changed session); pull never overwrites a local session unless you confirm — or choose **Import as copy**
+- **Push / Pull buttons** — push one session, a whole project, or **Push All** (every changed session); **Push with Tag…** (right-click) tags the pushed version; pull never overwrites a local session unless you confirm: **Save my local state first, then overwrite** (recommended), **Import as copy**, or overwrite
+- **Tags** — right-click a remote version: **Tag & Keep…**, **Remove Tag**, **Pull as Copy**; tagged versions show 📌, parallel versions ⑂
 - **Hover** — the same labeled tooltip everywhere: Session name, Device (remote only), Project, Session ID, Modified
 - **Backup history** — view and restore previous backups of any session by date
 - **Auto Sync toggle** — start/stop the file watcher daemon (pushes a session after it has been idle for 5 min, at most every 30 min per session; both configurable)
@@ -398,9 +402,17 @@ VSCode extension: set `claudeContextSync.serverUrl`, `claudeContextSync.serverTo
 
 **Claude memory:** each push also uploads the project's `~/.claude/projects/<project>/memory/` files (server, or `_memory/<project>/` in the Git repo). After a pull, missing memory files are added; a file that differs keeps your local version and the remote one is saved next to it as `<name>.remote.md`.
 
+### Handing a session over between machines
+
+1. Machine A pushes the session (`claude-sync sync-push --session <id>` or ↑ in the extension).
+2. Machine B pulls it (↓) and continues working; B's next push records "based on <A's version>".
+3. Tag the version B started from so it is kept: right-click it → **Tag & Keep…** (or the dashboard's "Tag & keep", or `claude-sync sync-tag <id> --bundle-file <file> --tag "start of B"`).
+4. Machine A continues from B's push: pull it and choose **Save my local state first, then overwrite** — A's own state is uploaded as a tagged version first, so nothing is lost.
+5. If A pushes without pulling B's newer version first, it is warned (parallel version ⑂) and can pull B's version as a copy instead.
+
 ### Compatibility
 
-Device, session name and client version are optional metadata stored next to each bundle (`<bundle>.meta.json`, on the server and in the Git repo). The bundle format is unchanged (subagent transcripts are an optional extra field): older clients keep working against a new server or a repo that contains metadata or memory files (they simply ignore them), and new clients work against older servers (memory sync is skipped).
+Device, session name, client version, tag and parent version are optional metadata stored next to each bundle (`<bundle>.meta.json`, on the server and in the Git repo). The bundle format is unchanged (subagent transcripts are an optional extra field): older clients keep working against a new server or a repo that contains metadata or memory files (they simply ignore them), and new clients work against older servers (memory sync is skipped).
 
 ---
 
@@ -713,6 +725,20 @@ To import a session:
 ```
 
 In server mode each line shows `prefix  date  [device]  project  |  session name`. Bundles pushed by older clients have no device / session name (Git mode falls back to the commit label).
+
+---
+
+### `claude-sync sync-tag`
+
+Tag (= keep) a version, or remove its tag. Tagged versions are never deleted by the server's retention. Works in Git and server mode.
+
+```bash
+claude-sync sync-tag 097f3474 --tag "start of laptop"                       # latest version
+claude-sync sync-tag 097f3474 --bundle-file <file> --tag "working login"    # a specific version
+claude-sync sync-tag 097f3474 --bundle-file <file> --untag
+```
+
+Related options: `sync-push --tag "…"`, `sync-pull --tag "…"`, `sync-pull --save-local-first`, `sync-pull --as-copy`, `sync-push --check-divergence` (exit code 4 if another device pushed a newer version) / `--allow-diverged`.
 
 ---
 
@@ -1065,6 +1091,13 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 - [x] VSCode extension: restarts watcher daemon on activation when `autoSync` was ON
 - [x] Docker support for the central server (Dockerfile + docker-compose.yml)
 - [x] Admin web dashboard at `/admin/` with session management and sharing overview
+
+### v0.8.0 (fork)
+- [x] Tags (tag = keep; never removed by retention): push with tag, tag/untag from the extension, the dashboard and the CLI (`sync-tag`), pull a tagged version (`--tag`), pull any version as a copy
+- [x] Lineage ("based on") and divergence warning (⑂) when another machine pushed meanwhile; `--check-divergence` / `--allow-diverged`
+- [x] `sync-pull --save-local-first`: keep the local state as a tagged version before overwriting; untouched pulled sessions aren't re-pushed
+- [x] Git/server parity: one shared implementation; readable folder names and one folder per session in git; latest version on pull; `--all` in both modes without overwriting; grouped listings; local backups in both modes; no silent git fallback; git push retry
+- [x] Bundle names with millisecond suffix (no overwrite of two pushes within one second)
 
 ### v0.7.0 (fork)
 - [x] Server: streamed uploads (`SYNC_MAX_UPLOAD_MB`), version retention (`SYNC_KEEP_VERSIONS`), one project folder per session (+ startup migration), delete session / version (owner and admin)
