@@ -6,7 +6,7 @@
 
 **Claude Context Sync** is a CLI tool that exports and imports Claude Code sessions between devices. It solves the problem of absolute path differences between machines using a smart path-transformation system.
 
-**Current version: 0.8.2** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
+**Current version: 0.8.3** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
 
 **Features:**
 - Full session transfer: messages, file-history, and todos
@@ -32,6 +32,7 @@
 - **Tags = keep** — tag a version ("start of laptop", "working login"); tagged versions are never deleted automatically
 - **Lineage** — every version records which version it was based on; pushing over a newer version from another machine warns you (⑂ parallel versions)
 - **Several Claude config dirs** — works with `CLAUDE_CONFIG_DIR` and with a list of config dirs (e.g. one per subscription); dirs that share `projects/` via symlinks are treated as one
+- **Very big sessions (GBs)** — push and pull stream the session, so memory stays small (measured: 0.74 GB session, 506 MB gzipped — push 34 MB RAM, pull 65 MB RAM); the bundle format is unchanged
 - **Fast listing of many big sessions** — a per-file cache: unchanged session files are not read at all, and growing (active) sessions only from where the previous listing stopped — a 1.1 GB session is listed in ~5 s the first time and ~0.1 s afterwards, with ~25 MB memory
 - **Same behaviour in Git and server mode** — one implementation for both (server-only by nature: users, sharing, dashboard, retention)
 - **Versions and deletion** — the server keeps the newest N versions per session; delete sessions or single versions from the dashboard, the extension or the CLI (`sync-delete`)
@@ -343,7 +344,7 @@ Settings are read from the environment or from a `.env` file next to `docker-com
 | `SYNC_ADMIN_TOKEN` | — | Optional preset admin token (≥ 24 chars); if empty, a random one is printed once to the log |
 | `SYNC_GIT_BACKUP_REPO` | — | Optional Git repo; every uploaded bundle (and its metadata) is committed and pushed to `main` |
 | `SYNC_KEEP_VERSIONS` | `3` | Versions kept per session (older ones are deleted after each push; `0` = keep all) |
-| `SYNC_MAX_UPLOAD_MB` | `500` | Maximum bundle size; uploads are streamed to disk, so memory use stays small |
+| `SYNC_MAX_UPLOAD_MB` | `500` | Maximum bundle size; uploads are streamed to disk, so memory use stays small. Raise it for very big sessions (a 1.2 GB session is roughly 550-800 MB gzipped), e.g. `4000` |
 | `SYNC_MEM_LIMIT` / `SYNC_CPUS` | `512m` / `1.0` | Container resource limits |
 
 All data (users, bundles, shares, project memory) lives in the `sync-data` Docker volume — back it up regularly. On startup the server merges versions of the same session that ended up in different project folders (older clients sent encoded folder names) into one folder.
@@ -1168,6 +1169,10 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 - [x] VSCode extension: restarts watcher daemon on activation when `autoSync` was ON
 - [x] Docker support for the central server (Dockerfile + docker-compose.yml)
 - [x] Admin web dashboard at `/admin/` with session management and sharing overview
+
+### v0.8.3 (fork, extension + CLI only)
+- [x] Streamed export, import and upload of very big sessions: constant, small memory; bundle text and imported `.jsonl` byte-for-byte identical to the previous code (verified); checksum verified before the local session is touched
+- [x] Fix: on Linux/macOS pulled sessions got backslash paths in `cwd`/`projectPath` (`/home/u/x` → `\home\u\x`); Windows unchanged
 
 ### v0.8.2 (fork, extension + CLI only)
 - [x] Incremental listing of growing (active) sessions: only the newly appended part is read; an incomplete last line is picked up next time; shrunk/rewritten files are rescanned
