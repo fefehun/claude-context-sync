@@ -189,8 +189,15 @@ def config(device_id, user, home, projects_path, claude_dir, set_current):
 def list(project, limit):
     """List available sessions"""
     try:
+        import time as _time
+        _t0 = _time.monotonic()
         exporter = SessionExporter()
         sessions = exporter.list_sessions(project_path=project)
+        from .exporter import _ScanCache
+        _st = _ScanCache.get().stats
+        click.echo(f"[stats] list: {len(sessions)} sessions, {_st['rescanned']} re-read fully, "
+                   f"{_st['incremental']} read incrementally ({_st['bytes_read'] / 1048576:.1f} MB), "
+                   f"{_time.monotonic() - _t0:.1f} s", err=True)
 
         if not sessions:
             click.echo("No sessions found")

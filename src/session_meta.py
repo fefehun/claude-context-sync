@@ -93,6 +93,21 @@ class SessionNameScanner:
         self.custom = self.ai = self.summary = self.named = ""
         self.first = self.stripped = self.assistant = self.command = ""
 
+    _FIELDS = ("custom", "ai", "summary", "named", "first", "stripped", "assistant", "command")
+
+    def to_dict(self) -> Dict:
+        """Serializable state (used to resume scanning a growing file)."""
+        return {k: getattr(self, k) for k in self._FIELDS}
+
+    @classmethod
+    def from_dict(cls, data: Optional[Dict]) -> "SessionNameScanner":
+        sc = cls()
+        for k in cls._FIELDS:
+            v = (data or {}).get(k)
+            if isinstance(v, str):
+                setattr(sc, k, v)
+        return sc
+
     @staticmethod
     def wants(line: str) -> bool:
         """Cheap pre-filter on the raw line before json.loads."""

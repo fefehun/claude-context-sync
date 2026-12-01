@@ -98,9 +98,45 @@ def test_listing_cache_reuses_and_invalidates(home):
     cache_file = home / ".claude-context-sync" / "cache" / "session-scan.json"
     data = json.loads(cache_file.read_text())
     key = next(iter(data["files"]))
-    data["files"][key]["entry"]["sessionName"] = "FROM CACHE"
+    data["files"][key]["info"]["sessionName"] = "FROM CACHE"
     cache_file.write_text(json.dumps(data))
     assert "Name: FROM CACHE" in run_cli(home, "list").stdout          # unchanged file -> cache used
     time.sleep(0.01)
     f.write_text(f.read_text() + json.dumps(user("more")) + "\n")
     assert "Name: first prompt for cache" in run_cli(home, "list").stdout   # changed file -> rescanned
+
+
+def test_incremental_scan_of_growing_session(home):
+    big = home / ".claude" / "projects" / "-home-u-big"
+    big.mkdir(parents=True)
+    f = big / f"{S1}.jsonl"
+    lines = [json.dumps(user(f"prompt {i} " + "x" * 2000, cwd="/home/u/big")) for i in range(3000)]
+    f.write_text("\n".join(lines) + "\n")                       # ~6 MB
+    r = run_cli(home, "list")
+    assert "Messages: 3000" in r.stdout and "re-read fully" in r.stderr
+    # the session keeps growing (active), last line still being written
+    with open(f, "a") as fh:
+        fh.write(json.dumps(user("new prompt")) + "\n" + '{"type":"user","mess')
+    r = run_cli(home, "list")
+    assert "Messages: 3001" in r.stdout, r.stdout
+    assert "0 re-read fully, 1 read incrementally (0.0 MB)" in r.stderr, r.stderr
+    with open(f, "a") as fh:                                       # line completed
+        fh.write('age":{"content":"done"}}\n')
+    assert "Messages: 3002" in run_cli(home, "list").stdout
+    # rewritten (shrunk) file -> full rescan
+    f.write_text(json.dumps(user("only one")) + "\n")
+    r = run_cli(home, "list")
+    assert "Messages: 1" in r.stdout and "1 re-read fully" in r.stderr
+
+
+def test_index_sessions_get_names_and_stale_entries_are_dropped(home):
+    proj = home / ".claude" / "projects" / "-home-u-idx"
+    proj.mkdir(parents=True)
+    (proj / f"{S1}.jsonl").write_text(json.dumps(user("indexed prompt", cwd="/home/u/idx")) + "\n"
+                                      + json.dumps({"type": "custom-title", "customTitle": "Indexed name"}) + "\n")
+    (proj / "sessions-index.json").write_text(json.dumps({"entries": [
+        {"sessionId": S1, "firstPrompt": "Warmup", "messageCount": 2},
+        {"sessionId": S2, "firstPrompt": "gone"}]}))                    # S2 has no .jsonl
+    out = run_cli(home, "list").stdout
+    assert "Name: Indexed name" in out and "Project name: idx" in out
+    assert S2 not in out and "Found 1 session" in out

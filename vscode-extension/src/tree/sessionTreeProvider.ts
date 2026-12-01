@@ -17,6 +17,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   private loaded = false;
   private inFlight = false;
   private lastError = '';
+  private lastFinished = 0;   // Date.now() when the last listing finished
 
   constructor(private runner: CliRunner) {}
 
@@ -24,6 +25,15 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
    * Reload the session list. The current list stays visible while loading
    * ("Loading…" only on the very first load); concurrent refreshes are coalesced.
    */
+  /**
+   * Automatic refresh (window focus etc.): only if the last listing finished at
+   * least `minAgeMs` ago and none is running. The ↺ button uses refresh().
+   */
+  refreshIfStale(minAgeMs: number): void {
+    if (this.inFlight || Date.now() - this.lastFinished < minAgeMs) { return; }
+    this.refresh();
+  }
+
   refresh(): void {
     if (this.inFlight) { return; }
     this.inFlight = true;
@@ -31,7 +41,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       this.loading = true;
       this._onDidChangeTreeData.fire();
     }
-    this.loadSessions().finally(() => { this.inFlight = false; });
+    this.loadSessions().finally(() => { this.inFlight = false; this.lastFinished = Date.now(); });
   }
 
   private async loadSessions(): Promise<void> {

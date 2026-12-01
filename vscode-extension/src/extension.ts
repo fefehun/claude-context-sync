@@ -136,7 +136,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   // Auto-refresh on window focus if enabled — throttled, so switching windows
   // doesn't constantly reload (and rescan hundreds of MB of session files)
-  const FOCUS_REFRESH_MIN_MS = 60_000;
+  const FOCUS_REFRESH_MIN_MS = 5 * 60_000;
   let lastFocusRefresh = Date.now();
   context.subscriptions.push(
     vscode.window.onDidChangeWindowState(state => {
@@ -144,7 +144,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         lastFocusRefresh = Date.now();
         const cfg = vscode.workspace.getConfiguration('claudeContextSync');
         if (cfg.get<boolean>('autoRefreshOnFocus', true)) {
-          localTree.refresh();
+          localTree.refreshIfStale(FOCUS_REFRESH_MIN_MS);
         }
         if (cfg.get<boolean>('autoFetchRemoteOnFocus', false)) {
           remoteTree.refresh();

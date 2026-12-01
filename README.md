@@ -6,7 +6,7 @@
 
 **Claude Context Sync** is a CLI tool that exports and imports Claude Code sessions between devices. It solves the problem of absolute path differences between machines using a smart path-transformation system.
 
-**Current version: 0.8.1** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
+**Current version: 0.8.2** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
 
 **Features:**
 - Full session transfer: messages, file-history, and todos
@@ -32,7 +32,7 @@
 - **Tags = keep** — tag a version ("start of laptop", "working login"); tagged versions are never deleted automatically
 - **Lineage** — every version records which version it was based on; pushing over a newer version from another machine warns you (⑂ parallel versions)
 - **Several Claude config dirs** — works with `CLAUDE_CONFIG_DIR` and with a list of config dirs (e.g. one per subscription); dirs that share `projects/` via symlinks are treated as one
-- **Fast listing of many big sessions** — a per-file cache means only changed session files are re-read
+- **Fast listing of many big sessions** — a per-file cache: unchanged session files are not read at all, and growing (active) sessions only from where the previous listing stopped — a 1.1 GB session is listed in ~5 s the first time and ~0.1 s afterwards, with ~25 MB memory
 - **Same behaviour in Git and server mode** — one implementation for both (server-only by nature: users, sharing, dashboard, retention)
 - **Versions and deletion** — the server keeps the newest N versions per session; delete sessions or single versions from the dashboard, the extension or the CLI (`sync-delete`)
 - **Claude memory sync** — per-project `memory/` files travel with your pushes and are merged without overwriting
@@ -1168,6 +1168,11 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 - [x] VSCode extension: restarts watcher daemon on activation when `autoSync` was ON
 - [x] Docker support for the central server (Dockerfile + docker-compose.yml)
 - [x] Admin web dashboard at `/admin/` with session management and sharing overview
+
+### v0.8.2 (fork, extension + CLI only)
+- [x] Incremental listing of growing (active) sessions: only the newly appended part is read; an incomplete last line is picked up next time; shrunk/rewritten files are rescanned
+- [x] Sessions listed in Claude's sessions-index.json get their readable name and project name too; index entries whose session file no longer exists are skipped
+- [x] Fewer automatic re-listings (window focus at most every 5 minutes, none after a push; the refresh button always lists immediately); `list` prints a one-line summary to stderr ("[stats] list: …")
 
 ### v0.8.1 (fork, extension + CLI only)
 - [x] Several Claude config dirs: `claudeDirs` setting / `--claude-dir` (only these are used when set), `$CLAUDE_CONFIG_DIR`, symlinked dirs grouped, Local Sessions grouped per dir, pull target (`--target-dir` / pick), hooks and Auto Sync per dir, `claude-dirs` command

@@ -183,3 +183,20 @@ test('timeout shows a reason row instead of an empty panel', async () => {
   const label = String((p.getChildren() as any[])[0].label);
   assert.ok(label.includes('timed out after 300 s') && label.includes('listTimeoutSeconds'));
 });
+
+test('automatic refresh is skipped while recent; manual refresh always runs', async () => {
+  let calls = 0;
+  const runner = { run: async () => { calls++; return { exitCode: 0, stdout: LIST, stderr: '', timedOut: false }; } };
+  const p = new SessionTreeProvider(runner as any);
+  p.refresh();
+  await new Promise(r => setTimeout(r, 20));
+  p.refreshIfStale(5 * 60_000);          // just finished -> skipped
+  await new Promise(r => setTimeout(r, 20));
+  assert.strictEqual(calls, 1);
+  p.refresh();                            // ↺ -> runs
+  await new Promise(r => setTimeout(r, 20));
+  assert.strictEqual(calls, 2);
+  p.refreshIfStale(0);                    // stale -> runs
+  await new Promise(r => setTimeout(r, 20));
+  assert.strictEqual(calls, 3);
+});

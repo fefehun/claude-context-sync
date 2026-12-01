@@ -378,16 +378,20 @@ class SessionExporter:
 
         return encoded_dir_name
 
+    def _session_info(self, f: Path) -> Dict:
+        """messageCount / firstPrompt / sessionName / projectName of a session file (cached, incremental)."""
+        return _ScanCache.get().info(f)
+
     def _scan_jsonl_sessions(self, project_dir: Path) -> List[Dict]:
         """
-        Scan a project directory for .jsonl files and build minimal session entries
-        for any session not already present in the sessions-index.json.
-
-        Returns a list of dicts with at minimum {sessionId, _projectDir}.
+        Build entries for the .jsonl sessions of a project folder that are not
+        in its sessions-index.json. The expensive part (name, message count,
+        project name) comes from the incremental scan cache: unchanged files are
+        not read at all, growing files (active sessions) only from where the
+        previous scan stopped.
         """
         index = self.read_sessions_index(project_dir)
         indexed_ids = {e.get("sessionId") for e in index.get("entries", [])}
-        cache = _ScanCache.get()
 
         extra = []
         for f in project_dir.iterdir():
@@ -395,81 +399,19 @@ class SessionExporter:
                 continue
             session_id = f.stem
             if session_id in indexed_ids:
-                continue  # already covered by the index
-
-            cached = cache.lookup(f)
-            if cached is not None:
-                cached = dict(cached)
-                cached["_projectDir"] = project_dir.name
-                extra.append(cached)
-                continue
-
-            # Build a minimal entry by peeking at the first human turn
-            entry: Dict = {
-                "sessionId": session_id,
-                "_projectDir": project_dir.name,
-                "_fromScan": True,
-            }
+                continue  # covered by the index (see list_sessions)
+            entry: Dict = {"sessionId": session_id, "_projectDir": project_dir.name, "_fromScan": True}
             try:
                 stat = f.stat()
                 entry["modified"] = datetime.fromtimestamp(stat.st_mtime).isoformat()
                 entry["created"] = datetime.fromtimestamp(stat.st_ctime).isoformat()
             except Exception:
                 pass
-
-            # Read first prompt, message count and a readable session name in one
-            # streaming pass (session files can be hundreds of MB, so avoid
-            # loading them whole or json-parsing every line).
             try:
-                from .session_meta import SessionNameScanner
-                scanner = SessionNameScanner()
-                count = 0
-                first_prompt = ""
-                cwd = ""
-                with open(f, "r", encoding="utf-8", errors="replace") as fh:
-                    for line in fh:
-                        if not line.strip():
-                            continue
-                        count += 1
-                        if not cwd and '"cwd"' in line:
-                            try:
-                                value = json.loads(line).get("cwd")
-                                if isinstance(value, str) and value.strip():
-                                    cwd = value.strip()
-                            except Exception:
-                                pass
-                        if not scanner.wants(line):
-                            continue
-                        try:
-                            msg = json.loads(line)
-                        except Exception:
-                            continue
-                        scanner.feed(msg)
-                        if msg.get("type") == "user" and not first_prompt:
-                            content = msg.get("message", {}).get("content", "")
-                            if isinstance(content, str):
-                                first_prompt = content[:200]
-                            elif isinstance(content, list):
-                                for block in content:
-                                    if isinstance(block, dict) and block.get("type") == "text":
-                                        first_prompt = block.get("text", "")[:200]
-                                        break
-                entry["messageCount"] = count
-                if first_prompt:
-                    entry["firstPrompt"] = first_prompt
-                name = scanner.name()
-                if name:
-                    entry["sessionName"] = name
-                if cwd:
-                    # Readable project name = last folder of the session's working dir
-                    entry["projectName"] = cwd.replace("\\", "/").rstrip("/").split("/")[-1]
+                entry.update(self._session_info(f))
             except Exception:
                 pass
-
-            cache.store(f, entry)
             extra.append(entry)
-
-        cache.save()
         return extra
 
     def list_sessions(self, project_path: Optional[str] = None) -> List[Dict]:
@@ -502,13 +444,27 @@ class SessionExporter:
                 index = self.read_sessions_index(project_dir)
                 found = []
                 for entry in index.get("entries", []):
+                    sid = entry.get("sessionId")
+                    f = project_dir / f"{sid}.jsonl"
+                    if not sid or not f.is_file():
+                        continue  # stale index entry: the session file no longer exists
                     entry['_projectDir'] = str(project_dir.name)
+                    try:
+                        info = self._session_info(f)
+                        for k in ("sessionName", "projectName", "messageCount"):
+                            if info.get(k):
+                                entry[k] = info[k]
+                        if not entry.get("firstPrompt") and info.get("firstPrompt"):
+                            entry["firstPrompt"] = info["firstPrompt"]
+                    except Exception:
+                        pass
                     found.append(entry)
                 # Also pick up sessions not in the index
                 found.extend(self._scan_jsonl_sessions(project_dir))
                 for entry in found:
                     entry['_configGroup'] = group.label
                 sessions.extend(found)
+        _ScanCache.get().save()
         return sessions
 
     def _encode_path(self, path: str) -> str:
@@ -529,19 +485,26 @@ class SessionExporter:
 
 class _ScanCache:
     """
-    Per-file cache of the expensive scan results (name, message count, first
-    prompt, project name), keyed by path + size + mtime, so a listing only
-    re-reads session files that changed. Stored in
+    Cache of the expensive per-session scan (message count, first prompt,
+    readable name, project name), stored in
     ~/.claude-context-sync/cache/session-scan.json.
+
+    Session files are append-only JSONL, often hundreds of MB and still growing
+    while a session runs. So besides "unchanged -> reuse" the cache keeps the
+    byte offset reached and the scanner state: a grown file is read only from
+    that offset (after checking that the bytes just before it are unchanged);
+    anything else (shrunk / rewritten) triggers a full rescan.
     """
 
     _instance = None
-    VERSION = 1
+    VERSION = 2
+    TAIL = 256
 
     def __init__(self):
         self.path = Path.home() / ".claude-context-sync" / "cache" / "session-scan.json"
         self.data: Dict = {}
         self.dirty = False
+        self.stats = {"files": 0, "rescanned": 0, "incremental": 0, "bytes_read": 0}
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             if raw.get("version") == self.VERSION:
@@ -560,31 +523,92 @@ class _ScanCache:
         import os
         return os.path.realpath(str(f))
 
-    def lookup(self, f: Path) -> Optional[Dict]:
-        try:
-            st = f.stat()
-        except OSError:
-            return None
-        hit = self.data.get(self._key(f))
-        if hit and hit.get("size") == st.st_size and hit.get("mtime") == st.st_mtime:
-            return hit.get("entry")
-        return None
+    @classmethod
+    def _tail_hash(cls, fh, offset: int) -> str:
+        start = max(0, offset - cls.TAIL)
+        fh.seek(start)
+        return hashlib.sha1(fh.read(offset - start)).hexdigest()
 
-    def store(self, f: Path, entry: Dict) -> None:
-        try:
-            st = f.stat()
-        except OSError:
-            return
-        keep = {k: v for k, v in entry.items() if not k.startswith("_") or k == "_fromScan"}
-        self.data[self._key(f)] = {"size": st.st_size, "mtime": st.st_mtime, "entry": keep}
+    def info(self, f: Path) -> Dict:
+        st = f.stat()
+        key = self._key(f)
+        hit = self.data.get(key)
+        self.stats["files"] += 1
+        if hit and hit.get("size") == st.st_size and hit.get("mtime") == st.st_mtime:
+            return dict(hit["info"])
+
+        with open(f, "rb") as fh:
+            start, state = 0, None
+            if hit and 0 < hit.get("offset", 0) <= st.st_size and hit.get("size", 0) <= st.st_size:
+                if self._tail_hash(fh, hit["offset"]) == hit.get("tail"):
+                    start, state = hit["offset"], hit.get("state")
+            info, state, offset = self._scan(fh, start, state)
+            tail = self._tail_hash(fh, offset) if offset else ""
+        self.stats["incremental" if start else "rescanned"] += 1
+        self.stats["bytes_read"] += max(0, st.st_size - start)
+        self.data[key] = {"size": st.st_size, "mtime": st.st_mtime, "offset": offset,
+                          "tail": tail, "state": state, "info": info}
         self.dirty = True
+        return dict(info)
+
+    @staticmethod
+    def _scan(fh, start: int, state: Optional[Dict]):
+        """Scan complete lines from `start`; returns (info, state, offset after the last complete line)."""
+        from .session_meta import SessionNameScanner
+        state = state or {}
+        scanner = SessionNameScanner.from_dict(state.get("scanner"))
+        count = int(state.get("count", 0))
+        first_prompt = state.get("first_prompt", "")
+        cwd = state.get("cwd", "")
+        fh.seek(start)
+        offset = start
+        for raw in fh:
+            if not raw.endswith(b"\n"):
+                break  # incomplete last line (still being written): pick it up next time
+            offset += len(raw)
+            line = raw.decode("utf-8", errors="replace")
+            if not line.strip():
+                continue
+            count += 1
+            if not cwd and '"cwd"' in line:
+                try:
+                    value = json.loads(line).get("cwd")
+                    if isinstance(value, str) and value.strip():
+                        cwd = value.strip()
+                except Exception:
+                    pass
+            if not scanner.wants(line):
+                continue
+            try:
+                msg = json.loads(line)
+            except Exception:
+                continue
+            scanner.feed(msg)
+            if msg.get("type") == "user" and not first_prompt:
+                content = msg.get("message", {}).get("content", "")
+                if isinstance(content, str):
+                    first_prompt = content[:200]
+                elif isinstance(content, list):
+                    for block in content:
+                        if isinstance(block, dict) and block.get("type") == "text":
+                            first_prompt = block.get("text", "")[:200]
+                            break
+        info: Dict = {"messageCount": count}
+        if first_prompt:
+            info["firstPrompt"] = first_prompt
+        name = scanner.name()
+        if name:
+            info["sessionName"] = name
+        if cwd:
+            info["projectName"] = cwd.replace("\\", "/").rstrip("/").split("/")[-1]
+        new_state = {"scanner": scanner.to_dict(), "count": count, "first_prompt": first_prompt, "cwd": cwd}
+        return info, new_state, offset
 
     def save(self) -> None:
         if not self.dirty:
             return
         try:
             import os
-            # forget files that no longer exist
             self.data = {k: v for k, v in self.data.items() if os.path.exists(k)}
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(".tmp")

@@ -112,7 +112,7 @@ async function pushMany(
       });
     });
 
-    localTree.refresh();
+    // a push doesn't change local sessions: only the remote list needs a refresh
     vscode.commands.executeCommand('claudeContextSync.refreshRemote');
     if (result.exitCode === 0) {
       statusBar.setState('success', 'Sessions pushed');
@@ -257,7 +257,6 @@ export function registerPushCommand(
           statusBar.setState('success', 'Session pushed successfully');
           vscode.window.showInformationMessage(
             `Claude Sync: Session pushed${tag ? ` and tagged 📌 ${tag}` : ''}${allowDiverged ? ' (parallel version ⑂)' : ''}.`);
-          localTree.refresh();
           vscode.commands.executeCommand('claudeContextSync.refreshRemote');
         } else {
           const errMsg = lastLine || result.stderr.split('\n').filter(Boolean).pop() || 'Unknown error';
