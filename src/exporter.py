@@ -217,6 +217,111 @@ class SessionExporter:
         return {f.name: f.read_text(encoding="utf-8", errors="replace")
                 for f in sorted(sub_dir.iterdir()) if f.is_file()}
 
+    def iter_jsonl(self, file_path: Path, show_progress: bool = False):
+        """Yield the parsed messages of a JSONL file one by one (same rules as read_jsonl)."""
+        with open(file_path, 'r', encoding='utf-8') as fh:
+            iterator = tqdm(fh, desc="Reading messages", unit="msg") if (show_progress and TQDM_AVAILABLE) else fh
+            for line in iterator:
+                line = line.strip()
+                if line:
+                    try:
+                        yield json.loads(line)
+                    except json.JSONDecodeError as e:
+                        print(f"Warning: Failed to parse line: {e}")
+
+    def _normalize_message(self, msg: Dict) -> Dict:
+        """Same per-message rules as normalize_paths_in_messages."""
+        if 'cwd' in msg and msg['cwd']:
+            try:
+                msg['cwd'] = self.transformer.normalize(msg['cwd'])
+            except Exception as e:
+                print(f"Warning: Failed to normalize cwd '{msg['cwd']}': {e}")
+        if 'projectPath' in msg and msg['projectPath']:
+            try:
+                msg['projectPath'] = self.transformer.normalize(msg['projectPath'])
+            except Exception:
+                pass
+        return msg
+
+    def _write_bundle_stream(self, f, *, session_id: str, session_file: Path, metadata: Dict,
+                             file_history: Dict, todos: List, subagents: Optional[Dict],
+                             exported_at: str, source_device: str):
+        """
+        Write the bundle to text stream `f`, streaming the messages.
+
+        Produces exactly the text of
+            json.dump({"version", "exportedAt", "sourceDevice",
+                       "session": {"sessionId", "messages", "metadata", "fileHistory",
+                                   "todos"[, "subagents"]},
+                       "checksum"}, f, indent=2, ensure_ascii=False)
+        (with indent the default separators are ',' and ': '; a value nested at
+        depth d is json.dumps(value, indent=2) with every newline followed by
+        2*d extra spaces). The checksum is sha256 of
+        json.dumps(session, sort_keys=True, ensure_ascii=False) — keys in sorted
+        order: fileHistory, messages, metadata, sessionId[, subagents], todos —
+        fed incrementally. Returns (message count, checksum).
+        """
+        def dump(value) -> str:
+            return json.dumps(value, ensure_ascii=False)
+
+        def nested(value, depth: int) -> str:
+            return json.dumps(value, indent=2, ensure_ascii=False).replace("\n", "\n" + "  " * depth)
+
+        sorted_enc = json.JSONEncoder(sort_keys=True, ensure_ascii=False)
+        h = hashlib.sha256()
+
+        def hash_text(text: str) -> None:
+            h.update(text.encode('utf-8'))
+
+        def hash_value(value) -> None:
+            for chunk in sorted_enc.iterencode(value):
+                hash_text(chunk)
+
+        hash_text('{"fileHistory": ')
+        hash_value(file_history)
+        hash_text(', "messages": [')
+
+        f.write('{\n  "version": ' + dump("1.1.0") +
+                ',\n  "exportedAt": ' + dump(exported_at) +
+                ',\n  "sourceDevice": ' + dump(source_device) +
+                ',\n  "session": {\n    "sessionId": ' + dump(session_id) +
+                ',\n    "messages": ')
+        count = 0
+        for msg in self.iter_jsonl(session_file, show_progress=True):
+            msg = self._normalize_message(msg)
+            if count == 0:
+                f.write('[\n      ')
+            else:
+                f.write(',\n      ')
+                hash_text(', ')
+            f.write(nested(msg, 3))
+            hash_value(msg)
+            count += 1
+        f.write('[]' if count == 0 else '\n    ]')
+        hash_text(']')
+
+        f.write(',\n    "metadata": ' + nested(metadata, 2))
+        f.write(',\n    "fileHistory": ' + nested(file_history, 2))
+        f.write(',\n    "todos": ' + nested(todos, 2))
+        if subagents:
+            f.write(',\n    "subagents": ' + nested(subagents, 2))
+        f.write('\n  }')
+
+        hash_text(', "metadata": ')
+        hash_value(metadata)
+        hash_text(', "sessionId": ')
+        hash_value(session_id)
+        if subagents:
+            hash_text(', "subagents": ')
+            hash_value(subagents)
+        hash_text(', "todos": ')
+        hash_value(todos)
+        hash_text('}')
+        checksum = h.hexdigest()
+
+        f.write(',\n  "checksum": ' + dump(checksum) + '\n}')
+        return count, checksum
+
     def calculate_checksum(self, data: Dict) -> str:
         """
         Calculate a SHA256 checksum for the session data.
@@ -273,58 +378,41 @@ class SessionExporter:
                 "projectPath": str(project_dir)
             }
 
-        # 3. Read JSONL messages
+        # 3-8. Stream the session into the bundle (0.8.3).
+        # The messages are read, normalized and written one by one, and the
+        # checksum is computed on the fly, so memory stays small even for
+        # sessions of several GB. The output is byte-for-byte what
+        # json.dump(bundle, indent=2, ensure_ascii=False) produced before, and
+        # the checksum equals sha256(json.dumps(session, sort_keys=True,
+        # ensure_ascii=False)) — see _write_bundle_stream.
         session_file = project_dir / f"{session_id}.jsonl"
-        show_progress = True
-        messages = self.read_jsonl(session_file, show_progress=show_progress)
-
-        print(f"Read {len(messages)} messages from session")
-
-        # 4. Normalize paths
-        messages = self.normalize_paths_in_messages(messages, show_progress=show_progress)
         session_meta = self.normalize_metadata(session_meta)
 
-        # 5. Export file-history and todos
         print("Exporting file-history and todos...")
         file_history = self.export_file_history(session_id)
         todos = self.export_todos(session_id)
-
-        # 6. Build bundle
-        bundle = {
-            "version": "1.1.0",
-            "exportedAt": datetime.now().isoformat(),
-            "sourceDevice": self.transformer.current_device,
-            "session": {
-                "sessionId": session_id,
-                "messages": messages,
-                "metadata": session_meta,
-                "fileHistory": file_history,
-                "todos": todos,
-            }
-        }
+        subagents = None
         if include_subagents:
-            subagents = self.export_subagents(project_dir, session_id)
+            subagents = self.export_subagents(project_dir, session_id) or None
             if subagents:
                 # Optional field: older importers ignore it (checksum covers it)
-                bundle["session"]["subagents"] = subagents
                 print(f"Including {len(subagents)} subagent file(s)")
 
-        # 7. Calculate checksum
-        bundle['checksum'] = self.calculate_checksum(bundle['session'])
-
-        # 8. Save bundle (with or without compression)
         output = Path(output_path)
         if compress and output.suffix != '.gz':
             output = Path(str(output) + '.gz')
-
         output.parent.mkdir(parents=True, exist_ok=True)
 
-        if compress:
-            with gzip.open(output, 'wt', encoding='utf-8') as f:
-                json.dump(bundle, f, indent=2, ensure_ascii=False)
-        else:
-            with open(output, 'w', encoding='utf-8') as f:
-                json.dump(bundle, f, indent=2, ensure_ascii=False)
+        opener = (lambda: gzip.open(output, 'wt', encoding='utf-8')) if compress else \
+            (lambda: open(output, 'w', encoding='utf-8'))
+        with opener() as f:
+            count, checksum = self._write_bundle_stream(
+                f, session_id=session_id, session_file=session_file, metadata=session_meta,
+                file_history=file_history, todos=todos, subagents=subagents,
+                exported_at=datetime.now().isoformat(), source_device=self.transformer.current_device)
+        messages = range(count)          # only len() is used below
+        bundle = {"checksum": checksum}
+        print(f"Read {count} messages from session")
 
         suffix = " (compressed)" if compress else ""
         print(f"[OK] Exported {len(messages)} messages to {output}{suffix}")

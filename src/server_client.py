@@ -87,25 +87,82 @@ def push_bundle(bundle_path: Path, project: str, metadata: Optional[dict] = None
     if not url:
         raise RuntimeError("No server URL configured")
 
-    # Use requests if available, otherwise urllib multipart
     try:
         import requests
-        form = {"project": project, "filename": bundle_path.name}
-        for key in ("device", "session_name", "session_id", "client_version", "parent", "diverged", "tag", "backup"):
-            if metadata and metadata.get(key):
-                form[key] = str(metadata[key])
-        with open(bundle_path, "rb") as f:
-            resp = requests.post(
-                f"{url}/api/sessions/push",
-                headers=_headers(),
-                data=form,
-                files={"file": (bundle_path.name, f, "application/octet-stream")},
-                timeout=120,
-            )
-        resp.raise_for_status()
-        return resp.json()
     except ImportError:
         raise RuntimeError("requests library required for server mode: pip install requests")
+    form = {"project": project, "filename": bundle_path.name}
+    for key in ("device", "session_name", "session_id", "client_version", "parent", "diverged", "tag", "backup"):
+        if metadata and metadata.get(key):
+            form[key] = str(metadata[key])
+    # Streamed multipart body (0.8.3): requests' files= builds the whole body in
+    # memory, which for multi-GB bundles means GBs of RAM.
+    body = _StreamingMultipart(form, bundle_path)
+    try:
+        resp = requests.post(
+            f"{url}/api/sessions/push",
+            headers={**_headers(), "Content-Type": body.content_type, "Content-Length": str(len(body))},
+            data=body,
+            timeout=(30, 3600),
+        )
+    finally:
+        body.close()
+    resp.raise_for_status()
+    return resp.json()
+
+
+class _StreamingMultipart:
+    """multipart/form-data body read sequentially from small parts + the bundle file."""
+
+    def __init__(self, fields: dict, file_path: Path, file_field: str = "file"):
+        import uuid as _uuid
+        self.boundary = f"claude-sync-{_uuid.uuid4().hex}"
+        pre = b"".join(
+            (f"--{self.boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n").encode("utf-8")
+            + str(v).encode("utf-8") + b"\r\n"
+            for k, v in fields.items())
+        pre += (f"--{self.boundary}\r\nContent-Disposition: form-data; name=\"{file_field}\"; "
+                f"filename=\"{file_path.name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").encode("utf-8")
+        post = f"\r\n--{self.boundary}--\r\n".encode("utf-8")
+        self._size = len(pre) + file_path.stat().st_size + len(post)
+        self._parts = [pre, None, post]
+        self._file = open(file_path, "rb")
+        self._idx = 0
+        self._off = 0
+
+    @property
+    def content_type(self) -> str:
+        return f"multipart/form-data; boundary={self.boundary}"
+
+    def __len__(self) -> int:
+        return self._size
+
+    def read(self, size: int = -1) -> bytes:
+        if size is None or size < 0:
+            size = 1 << 20
+        out = b""
+        while len(out) < size and self._idx < 3:
+            part = self._parts[self._idx]
+            if part is None:
+                chunk = self._file.read(size - len(out))
+                if chunk:
+                    out += chunk
+                    continue
+                self._idx += 1
+                continue
+            take = part[self._off:self._off + size - len(out)]
+            out += take
+            self._off += len(take)
+            if self._off >= len(part):
+                self._idx += 1
+                self._off = 0
+        return out
+
+    def close(self) -> None:
+        try:
+            self._file.close()
+        except Exception:
+            pass
 
 
 def list_sessions(project: Optional[str] = None) -> list[dict]:
