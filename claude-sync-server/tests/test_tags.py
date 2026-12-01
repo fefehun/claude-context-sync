@@ -24,6 +24,9 @@ def test_push_with_tag_parent_diverged(client, make_user):
     assert v["tag"] == "start of B" and v["tagged_at"] and v["tagged_by"] == "B"
     assert v["parent"].endswith("000001.bundle.gz") and v["diverged"] is True
     assert versions(client, bob)["20260101-000001"]["diverged"] is False
+    push(client, bob, "20260101-000003", device="A", tag="A before overwrite", backup="1")
+    assert versions(client, bob)["20260101-000003"]["backup"] is True
+    assert versions(client, bob)["20260101-000002"]["backup"] is False
 
 
 def test_tagged_versions_survive_retention_and_untag_prunes(client, make_user):

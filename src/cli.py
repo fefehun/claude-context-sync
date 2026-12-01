@@ -80,7 +80,8 @@ def _parse_picker_choice(raw: str, groups: list):
     group = groups[group_num - 1]
 
     if version_letter is None:
-        version_idx = 0  # default: latest
+        # default: the latest version (backups saved before an overwrite don't count)
+        version_idx = next((i for i, v in enumerate(group["versions"]) if v.get("is_latest")), 0)
     else:
         version_idx = ord(version_letter.lower()) - ord("a")
         if version_idx < 0 or version_idx >= len(group["versions"]):
@@ -820,7 +821,7 @@ def sync_pull(session_id_prefix, repo, force, project_path, latest, auto, verbos
         if pull_all:
             ok, skipped, failed = 0, [], 0
             for g in group_versions(versions):
-                v = g["versions"][0]
+                v = g["latest"]
                 if v["filename"].endswith(".enc"):
                     click.echo(f"  [SKIP] {g['session_prefix']} — encrypted (pull it individually)", err=True)
                     continue
@@ -843,7 +844,8 @@ def sync_pull(session_id_prefix, repo, force, project_path, latest, auto, verbos
             return
 
         if latest:
-            version = max(versions, key=lambda v: (v["modified"], v["filename"]))
+            version = max((v for v in versions if not v.get("backup")) or versions,
+                          key=lambda v: (v["modified"], v["filename"]))
         elif session_id_prefix or bundle_file or tag_name:
             version = select_version(versions, prefix=session_id_prefix, filename=bundle_file, tag=tag_name)
         else:
@@ -905,8 +907,9 @@ def _print_groups(groups: list) -> None:
             dev = f"  [{v['device']}]" if v.get("device") else ""
             tag = f"  📌 {v['tag']}" if v.get("tag") else ""
             div = "  ⑂" if v.get("diverged") else ""
-            latest = "  <- latest" if j == 0 else ""
-            click.echo(f"    [{sub}] {when}{dev}{tag}{div}  {v['filename']}{latest}")
+            bak = "  (saved before overwrite)" if v.get("backup") else ""
+            latest = "  <- latest" if v.get("is_latest") else ""
+            click.echo(f"    [{sub}] {when}{dev}{tag}{div}{bak}  {v['filename']}{latest}")
             if v.get("parent"):
                 click.echo(f"         based on {v['parent']}")
         click.echo()

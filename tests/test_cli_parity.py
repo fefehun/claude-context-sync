@@ -83,6 +83,14 @@ def test_handoff_workflow_tags_lineage(tmp_path, remote):
     assert "More on B" in fa.read_text() and "Stale work on A" not in fa.read_text()
     listing = run_cli(a, "sync-list").stdout
     assert "state before overwrite" in listing and listing.count("📌") == 2
+    lines = listing.splitlines()
+    saved_line = next(l for l in lines if "state before overwrite" in l)
+    assert "<- latest" not in saved_line and "(saved before overwrite)" in saved_line
+    assert "<- latest" in next(l for l in lines if v2 in l)          # B's version stays the latest
+    # A continues (now based on B's version): no false divergence
+    fa.write_text(fa.read_text() + json.dumps(user("A continues from B")) + "\n")
+    r = run_cli(a, "sync-push", "--session", SID, "--compress", "--check-divergence", env={"CLAUDE_SYNC_DEVICE": "devA"})
+    assert r.returncode == 0 and f"based on: {v2}" in r.stdout, r.stdout + r.stderr
 
     # pull a tagged version as a copy -> title carries the tag
     r = run_cli(b, "sync-pull", SID[:8], "--tag", "start of B", "--as-copy", "--project-path", work)

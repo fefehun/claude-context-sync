@@ -89,6 +89,7 @@ async def push_session(
     parent: Optional[str] = Form(None),
     diverged: Optional[str] = Form(None),
     tag: Optional[str] = Form(None),
+    backup: Optional[str] = Form(None),
     user: dict = Depends(auth.get_current_user),
 ):
     """Upload a bundle file. project = project folder name, filename = bundle filename.
@@ -99,7 +100,8 @@ async def push_session(
     of the session are kept.
     """
     meta = {"device": device, "session_name": session_name, "session_id": session_id,
-            "client_version": client_version, "parent": parent, "diverged": diverged, "tag": tag}
+            "client_version": client_version, "parent": parent, "diverged": diverged, "tag": tag,
+            "backup": backup}
     try:
         path, size = await storage.save_bundle_stream(
             user["username"], project, filename, file, MAX_UPLOAD_BYTES, meta=meta)

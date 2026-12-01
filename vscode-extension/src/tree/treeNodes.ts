@@ -187,7 +187,7 @@ export class RemoteVersionNode extends vscode.TreeItem {
   constructor(version: BundleVersion, sessionPrefix: string) {
     // "📌 [b] 02/12/2026 09:15 — working login", "⑂" for parallel branches
     const pin = version.tag ? '📌 ' : '';
-    const fork = version.diverged ? ' ⑂' : '';
+    const fork = (version.diverged ? ' ⑂' : '') + (version.backup ? ' (saved before overwrite)' : '');
     const tag = version.tag ? ` — ${version.tag}` : '';
     const label = `${pin}[${version.letter}] ${version.timestamp}${tag}${fork}${version.isLatest ? '  ← latest' : ''}`;
     super(label, vscode.TreeItemCollapsibleState.None);

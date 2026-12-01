@@ -64,7 +64,7 @@
             <table style="margin-top:6px;">
               {% for v in s.versions %}
               <tr>
-                <td class="mono" title="{{ v.filename }}{% if v.parent %} — based on {{ v.parent }}{% endif %}">{{ v.modified[:19] | replace("T", " ") }}{% if loop.first %} (latest){% endif %}{% if v.diverged %} <span title="Parallel branch: another device pushed meanwhile">⑂</span>{% endif %}</td>
+                <td class="mono" title="{{ v.filename }}{% if v.parent %} — based on {{ v.parent }}{% endif %}">{{ v.modified[:19] | replace("T", " ") }}{% if v.backup %} (saved before overwrite){% endif %}{% if v.diverged %} <span title="Parallel branch: another device pushed meanwhile">⑂</span>{% endif %}</td>
                 <td>{{ v.device or "—" }}</td>
                 <td>{{ "%.1f" | format(v.size / 1048576) }} MB</td>
                 <td>

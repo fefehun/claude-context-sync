@@ -22,7 +22,20 @@ export interface BundleVersion {
   taggedAt?: string;
   parent?: string;      // filename of the version this one was based on
   diverged?: boolean;   // pushed while another device had pushed a newer version
+  backup?: boolean;     // "saved before overwrite" copy: never the session's latest
   size?: number;        // bytes
+}
+
+/** The session's latest real version (backups saved before an overwrite don't count). */
+export function latestVersion(versions: BundleVersion[]): BundleVersion | undefined {
+  return versions.find(v => v.isLatest) ?? versions[0];
+}
+
+/** Mark isLatest on the newest non-backup version (versions sorted newest first). */
+export function markLatest(versions: BundleVersion[]): BundleVersion[] {
+  const idx = versions.findIndex(v => !v.backup);
+  versions.forEach((v, i) => { v.isLatest = i === (idx >= 0 ? idx : 0); });
+  return versions;
 }
 
 export interface BundleGroup {

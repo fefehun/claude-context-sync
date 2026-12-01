@@ -8,7 +8,7 @@
  * Works with older servers too: device / session_name are simply missing there.
  */
 
-import { BundleGroup, BundleVersion } from '../types';
+import { BundleGroup, BundleVersion, markLatest } from '../types';
 
 export interface ServerBundle {
   project: string;
@@ -24,6 +24,7 @@ export interface ServerBundle {
   tagged_at?: string;
   parent?: string;
   diverged?: boolean;
+  backup?: boolean;
 }
 
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -86,8 +87,10 @@ export function groupServerBundles(bundles: ServerBundle[]): BundleGroup[] {
       taggedAt: b.tagged_at || '',
       parent: b.parent || '',
       diverged: !!b.diverged,
+      backup: !!b.backup,
       size: b.size || 0
     }));
+    markLatest(versions);
     const tagged = items.filter(b => b.tag);
     // Newest version that carries a name wins
     const name = items.find(b => b.session_name)?.session_name ?? '';

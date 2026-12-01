@@ -91,7 +91,7 @@ def push_bundle(bundle_path: Path, project: str, metadata: Optional[dict] = None
     try:
         import requests
         form = {"project": project, "filename": bundle_path.name}
-        for key in ("device", "session_name", "session_id", "client_version", "parent", "diverged", "tag"):
+        for key in ("device", "session_name", "session_id", "client_version", "parent", "diverged", "tag", "backup"):
             if metadata and metadata.get(key):
                 form[key] = str(metadata[key])
         with open(bundle_path, "rb") as f:

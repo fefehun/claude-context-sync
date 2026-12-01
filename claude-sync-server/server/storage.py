@@ -27,7 +27,7 @@ MAX_NAME_LENGTH = 200
 
 # Optional metadata sidecar written next to each bundle: {bundle_file}.meta.json
 META_SUFFIX = ".meta.json"
-META_FIELDS = ("device", "session_name", "session_id", "client_version", "parent", "diverged", "tag")
+META_FIELDS = ("device", "session_name", "session_id", "client_version", "parent", "diverged", "tag", "backup")
 MAX_META_LENGTH = 200
 
 MAX_TAG_LENGTH = 100
@@ -291,6 +291,7 @@ def list_bundles(username: str, project: Optional[str] = None) -> list[dict]:
                 "tagged_by": meta.get("tagged_by", ""),
                 "parent": meta.get("parent", ""),
                 "diverged": str(meta.get("diverged", "")).lower() in ("1", "true", "yes"),
+                "backup": str(meta.get("backup", "")).lower() in ("1", "true", "yes"),
             })
     return results
 

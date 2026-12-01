@@ -7,7 +7,7 @@ import { StatusBarManager } from '../ui/statusBar';
 import { RemoteTreeProvider } from '../tree/remoteTreeProvider';
 import { RemoteSessionNode, RemoteVersionNode } from '../tree/treeNodes';
 import { withCliProgress } from '../ui/progressReporter';
-import { BundleGroup } from '../types';
+import { BundleGroup, latestVersion } from '../types';
 
 /**
  * Find a local copy of a session (any Claude project folder) by full ID or 8-char prefix.
@@ -133,7 +133,7 @@ export function registerPullCommand(
         fullSessionId = node.group.sessionId;
         sourceDevice = node.group.device;
         // Always pull the latest version when clicking the session node
-        exactBundleFile = node.group.versions[0]?.filename;
+        exactBundleFile = latestVersion(node.group.versions)?.filename;
       } else {
         // Command Palette: show QuickPick from remote tree data
         const groups = remoteTree.getGroups();

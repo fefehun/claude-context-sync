@@ -61,9 +61,16 @@ def _normalize(entry: Dict) -> Dict:
     entry.setdefault("session_prefix", entry["filename"][:8])
     for k in ("device", "session_name", "client_version", "tag", "tagged_at", "parent", "project"):
         entry[k] = entry.get(k) or ""
-    d = entry.get("diverged")
-    entry["diverged"] = d is True or str(d).lower() in ("1", "true", "yes")
+    for flag in ("diverged", "backup"):
+        d = entry.get(flag)
+        entry[flag] = d is True or str(d).lower() in ("1", "true", "yes")
     return entry
+
+
+def _newest(vs: List[Dict]) -> Optional[Dict]:
+    """Newest version, ignoring 'saved before overwrite' backups when a real version exists."""
+    real = [v for v in vs if not v.get("backup")] or vs
+    return max(real, key=lambda v: (v["modified"], v["filename"])) if real else None
 
 
 class Backend:
@@ -210,6 +217,9 @@ def group_versions(versions: List[Dict]) -> List[Dict]:
     out = []
     for sid, vs in groups.items():
         vs.sort(key=lambda v: (v["modified"], v["filename"]), reverse=True)
+        latest = _newest(vs)
+        for v in vs:
+            v["is_latest"] = v is latest
         tagged = [v for v in vs if v["tag"]]
         out.append({
             "session_id": sid,
@@ -222,6 +232,8 @@ def group_versions(versions: List[Dict]) -> List[Dict]:
             "tagged_size": sum(v.get("size", 0) for v in tagged),
         })
     out.sort(key=lambda g: g["versions"][0]["modified"], reverse=True)
+    for g in out:
+        g["latest"] = next(v for v in g["versions"] if v["is_latest"])
     return out
 
 
@@ -237,12 +249,13 @@ def select_version(versions: List[Dict], prefix: Optional[str] = None, filename:
     if not cands:
         what = filename or (f"tag '{tag}'" if tag else f"session '{prefix}'")
         raise NotFound(f"No version found for {what}")
-    return max(cands, key=lambda v: (v["modified"], v["filename"]))
+    if filename or tag:
+        return max(cands, key=lambda v: (v["modified"], v["filename"]))
+    return _newest(cands)
 
 
 def latest_of_session(versions: List[Dict], session_id: str) -> Optional[Dict]:
-    vs = [v for v in versions if v["session_id"] == session_id]
-    return max(vs, key=lambda v: (v["modified"], v["filename"])) if vs else None
+    return _newest([v for v in versions if v["session_id"] == session_id])
 
 
 # ---------------------------------------------------------------------------
@@ -370,7 +383,7 @@ def find_local_session(session_id: str) -> Optional[Path]:
 def push_session(backend: Backend, session_id: str, *, compress: bool = True, encrypt: bool = False,
                  passphrase_prompt=None, with_subagents: bool = False, tag: Optional[str] = None,
                  check_divergence: bool = False, allow_diverged: bool = False,
-                 versions: Optional[List[Dict]] = None, echo=print) -> Dict:
+                 versions: Optional[List[Dict]] = None, backup: bool = False, echo=print) -> Dict:
     """
     Export a local session and push it. Records lineage (parent = the version this
     machine last pushed/pulled) and marks the version `diverged` if the remote's
@@ -420,6 +433,8 @@ def push_session(backend: Backend, session_id: str, *, compress: bool = True, en
             meta["parent"] = parent
         if diverged:
             meta["diverged"] = "1"
+        if backup:
+            meta["backup"] = "1"   # never counts as the session's latest version
         if tag:
             meta["tag"] = " ".join(tag.split())[:100]
             meta["tagged_at"] = datetime.now().isoformat(timespec="seconds")
@@ -427,7 +442,8 @@ def push_session(backend: Backend, session_id: str, *, compress: bool = True, en
 
         result = backend.push(final, session_id, project_name, label, meta)
         save_local_backup(final, session_id, project_name)
-        record_state(backend, session_id, project_dir, result["filename"])
+        if not backup:
+            record_state(backend, session_id, project_dir, result["filename"])
         sync_memory_up(backend, project_dir, project_name)
         result.update({"diverged": diverged, "parent": parent, "project_name": project_name})
         return result
@@ -456,7 +472,7 @@ def pull_version(backend: Backend, version: Dict, *, project_path: str, force: b
             echo(f"[OK] Your local state is already on the remote as {saved}")
         else:
             label = f"{_device()} state before overwrite – {datetime.now().strftime('%Y-%m-%d %H:%M')}"
-            r = push_session(backend, sid, tag=label, allow_diverged=True, echo=echo)
+            r = push_session(backend, sid, tag=label, allow_diverged=True, backup=True, echo=echo)
             saved = r["filename"]
             echo(f"[OK] Saved your local state first: {saved} (tag: {label})")
         force = True

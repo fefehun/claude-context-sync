@@ -13,7 +13,7 @@
 import * as fs from 'fs';
 import * as nodePath from 'path';
 import * as os from 'os';
-import { BundleGroup, BundleVersion } from '../types';
+import { BundleGroup, BundleVersion, markLatest } from '../types';
 
 const BUNDLE_EXTS = ['.bundle', '.bundle.gz', '.bundle.gz.enc'];
 const TIMESTAMP_RE = /_(\d{8}-\d{6}(?:-\d{3})?)/;
@@ -34,6 +34,7 @@ export interface LocalBundle {
   taggedAt: string;
   parent: string;
   diverged: boolean;
+  backup: boolean;
 }
 
 /** Read the optional metadata sidecar written next to a bundle by newer CLIs. */
@@ -44,10 +45,11 @@ function readMeta(bundlePath: string) {
     return {
       device: str(data?.device), sessionName: str(data?.session_name), tag: str(data?.tag),
       taggedAt: str(data?.tagged_at), parent: str(data?.parent),
-      diverged: data?.diverged === true || ['1', 'true', 'yes'].includes(String(data?.diverged).toLowerCase())
+      diverged: data?.diverged === true || ['1', 'true', 'yes'].includes(String(data?.diverged).toLowerCase()),
+      backup: data?.backup === true || ['1', 'true', 'yes'].includes(String(data?.backup).toLowerCase())
     };
   } catch {
-    return { device: '', sessionName: '', tag: '', taggedAt: '', parent: '', diverged: false };
+    return { device: '', sessionName: '', tag: '', taggedAt: '', parent: '', diverged: false, backup: false };
   }
 }
 
@@ -204,8 +206,10 @@ export function groupBundles(bundles: LocalBundle[]): BundleGroup[] {
       taggedAt: b.taggedAt,
       parent: b.parent,
       diverged: b.diverged,
+      backup: b.backup,
       size: b.size
     }));
+    markLatest(versions);
     const tagged = items.filter(b => b.tag);
 
     const projectFolder = items.find(b => b.projectFolder)?.projectFolder ?? '';

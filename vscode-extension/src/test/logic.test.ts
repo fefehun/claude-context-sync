@@ -137,3 +137,14 @@ test('filter matches tags', () => {
   assert.deepStrictEqual(sessions, ['dddddddd']);
   settings['serverUrl'] = '';
 });
+
+test('backup versions never count as latest', () => {
+  const g = groupServerBundles([
+    { project: 'p', filename: 'ffffffff_3', size: 1, modified: '2026-01-03T00:00:00', session_prefix: 'ffffffff', tag: 'A before overwrite', backup: true },
+    { project: 'p', filename: 'ffffffff_2', size: 1, modified: '2026-01-02T00:00:00', session_prefix: 'ffffffff' }
+  ])[0];
+  assert.strictEqual(g.versions.find(v => v.isLatest)!.filename, 'ffffffff_2');
+  const { RemoteVersionNode } = require('../tree/treeNodes');
+  assert.ok(String(new RemoteVersionNode(g.versions[0], 'ffffffff').label).includes('(saved before overwrite)'));
+  assert.ok(!String(new RemoteVersionNode(g.versions[0], 'ffffffff').label).includes('latest'));
+});

@@ -3,6 +3,7 @@ import { CliRunner } from '../cli/cliRunner';
 import { RemoteTreeProvider, RemoteSort } from '../tree/remoteTreeProvider';
 import { RemoteSessionNode, RemoteVersionNode, formatSize } from '../tree/treeNodes';
 import { getServerUrl } from '../config/settings';
+import { latestVersion } from '../types';
 
 /**
  * Remote Bundles panel commands: delete a session / a version, filter, sort.
@@ -61,7 +62,7 @@ export function registerRemoteCommands(
       // On a session row: tag its latest version
       const target = node instanceof RemoteVersionNode
         ? { prefix: node.sessionPrefix, v: node.version }
-        : node instanceof RemoteSessionNode ? { prefix: node.group.sessionPrefix, v: node.group.versions[0] } : undefined;
+        : node instanceof RemoteSessionNode ? { prefix: node.group.sessionPrefix, v: latestVersion(node.group.versions) } : undefined;
       if (!target?.v) { return; }
       const tag = await vscode.window.showInputBox({
         title: `Claude Sync: Tag & keep version ${target.v.timestamp} (${formatSize(target.v.size)})`,
@@ -99,7 +100,7 @@ export function registerRemoteCommands(
     vscode.commands.registerCommand('claudeContextSync.pullAsCopy', async (node?: RemoteVersionNode | RemoteSessionNode) => {
       const target = node instanceof RemoteVersionNode
         ? { prefix: node.sessionPrefix, v: node.version }
-        : node instanceof RemoteSessionNode ? { prefix: node.group.sessionPrefix, v: node.group.versions[0] } : undefined;
+        : node instanceof RemoteSessionNode ? { prefix: node.group.sessionPrefix, v: latestVersion(node.group.versions) } : undefined;
       if (!target?.v) { return; }
       const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
       const args = ['sync-pull', target.prefix, '--bundle-file', target.v.filename, '--as-copy',
