@@ -28,15 +28,19 @@ from .path_transformer import PathTransformer
 class SessionExporter:
     """Exports Claude Code sessions to portable bundles"""
 
-    def __init__(self, transformer: Optional[PathTransformer] = None):
+    def __init__(self, transformer: Optional[PathTransformer] = None, claude_dir: Optional[Path] = None):
         """
         Initialize the exporter.
 
         Args:
             transformer: PathTransformer for path normalization
+            claude_dir: a specific Claude config dir; by default all configured
+                dirs are searched (CLAUDE_CONFIG_DIR / --claude-dir, see claude_dirs)
         """
+        from .claude_dirs import groups
         self.transformer = transformer or PathTransformer()
-        self.claude_dir = Path.home() / ".claude"
+        self._fixed_dir = Path(claude_dir) if claude_dir else None
+        self.claude_dir = self._fixed_dir or groups()[0].primary
 
     def find_project_by_session(self, session_id: str) -> Optional[Path]:
         """
@@ -48,19 +52,22 @@ class SessionExporter:
         Returns:
             Path to the project directory, or None if not found
         """
-        projects_dir = self.claude_dir / "projects"
+        if self._fixed_dir is None:
+            # Search every configured config dir; remember where it lives so
+            # file-history / todos are read from the same dir
+            from .claude_dirs import find_session
+            group, path = find_session(session_id)
+            if group is None:
+                return None
+            self.claude_dir = group.primary
+            return path.parent
 
+        projects_dir = self.claude_dir / "projects"
         if not projects_dir.exists():
             return None
-
         for project_dir in projects_dir.iterdir():
-            if not project_dir.is_dir():
-                continue
-
-            session_file = project_dir / f"{session_id}.jsonl"
-            if session_file.exists():
+            if project_dir.is_dir() and (project_dir / f"{session_id}.jsonl").exists():
                 return project_dir
-
         return None
 
     def read_sessions_index(self, project_dir: Path) -> Dict:
@@ -380,6 +387,7 @@ class SessionExporter:
         """
         index = self.read_sessions_index(project_dir)
         indexed_ids = {e.get("sessionId") for e in index.get("entries", [])}
+        cache = _ScanCache.get()
 
         extra = []
         for f in project_dir.iterdir():
@@ -388,6 +396,13 @@ class SessionExporter:
             session_id = f.stem
             if session_id in indexed_ids:
                 continue  # already covered by the index
+
+            cached = cache.lookup(f)
+            if cached is not None:
+                cached = dict(cached)
+                cached["_projectDir"] = project_dir.name
+                extra.append(cached)
+                continue
 
             # Build a minimal entry by peeking at the first human turn
             entry: Dict = {
@@ -451,8 +466,10 @@ class SessionExporter:
             except Exception:
                 pass
 
+            cache.store(f, entry)
             extra.append(entry)
 
+        cache.save()
         return extra
 
     def list_sessions(self, project_path: Optional[str] = None) -> List[Dict]:
@@ -468,36 +485,30 @@ class SessionExporter:
         Returns:
             List of dicts with session information
         """
+        from .claude_dirs import groups, ConfigGroup
         sessions = []
-        projects_dir = self.claude_dir / "projects"
-
-        if not projects_dir.exists():
-            return sessions
-
-        if project_path:
-            project_hash = self._encode_path(project_path)
-            project_dir = projects_dir / project_hash
-
-            if project_dir.exists():
-                index = self.read_sessions_index(project_dir)
-                entries = list(index.get("entries", []))
-                entries.extend(self._scan_jsonl_sessions(project_dir))
-                return entries
-            return sessions
-
-        for project_dir in projects_dir.iterdir():
-            if not project_dir.is_dir():
+        cfg_groups = [ConfigGroup([self._fixed_dir])] if self._fixed_dir else groups()
+        for group in cfg_groups:
+            projects_dir = group.projects_dir
+            if not projects_dir.exists():
                 continue
-
-            index = self.read_sessions_index(project_dir)
-            for entry in index.get("entries", []):
-                entry['_projectDir'] = str(project_dir.name)
-                sessions.append(entry)
-
-            # Also pick up sessions not in the index
-            for entry in self._scan_jsonl_sessions(project_dir):
-                sessions.append(entry)
-
+            if project_path:
+                dirs = [projects_dir / self._encode_path(project_path)]
+            else:
+                dirs = [p for p in sorted(projects_dir.iterdir()) if p.is_dir()]
+            for project_dir in dirs:
+                if not project_dir.exists():
+                    continue
+                index = self.read_sessions_index(project_dir)
+                found = []
+                for entry in index.get("entries", []):
+                    entry['_projectDir'] = str(project_dir.name)
+                    found.append(entry)
+                # Also pick up sessions not in the index
+                found.extend(self._scan_jsonl_sessions(project_dir))
+                for entry in found:
+                    entry['_configGroup'] = group.label
+                sessions.extend(found)
         return sessions
 
     def _encode_path(self, path: str) -> str:
@@ -514,3 +525,71 @@ class SessionExporter:
         if encoded and encoded[0].isupper():
             encoded = encoded[0].lower() + encoded[1:]
         return encoded
+
+
+class _ScanCache:
+    """
+    Per-file cache of the expensive scan results (name, message count, first
+    prompt, project name), keyed by path + size + mtime, so a listing only
+    re-reads session files that changed. Stored in
+    ~/.claude-context-sync/cache/session-scan.json.
+    """
+
+    _instance = None
+    VERSION = 1
+
+    def __init__(self):
+        self.path = Path.home() / ".claude-context-sync" / "cache" / "session-scan.json"
+        self.data: Dict = {}
+        self.dirty = False
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            if raw.get("version") == self.VERSION:
+                self.data = raw.get("files", {})
+        except Exception:
+            self.data = {}
+
+    @classmethod
+    def get(cls) -> "_ScanCache":
+        if cls._instance is None:
+            cls._instance = cls()
+        return cls._instance
+
+    @staticmethod
+    def _key(f: Path) -> str:
+        import os
+        return os.path.realpath(str(f))
+
+    def lookup(self, f: Path) -> Optional[Dict]:
+        try:
+            st = f.stat()
+        except OSError:
+            return None
+        hit = self.data.get(self._key(f))
+        if hit and hit.get("size") == st.st_size and hit.get("mtime") == st.st_mtime:
+            return hit.get("entry")
+        return None
+
+    def store(self, f: Path, entry: Dict) -> None:
+        try:
+            st = f.stat()
+        except OSError:
+            return
+        keep = {k: v for k, v in entry.items() if not k.startswith("_") or k == "_fromScan"}
+        self.data[self._key(f)] = {"size": st.st_size, "mtime": st.st_mtime, "entry": keep}
+        self.dirty = True
+
+    def save(self) -> None:
+        if not self.dirty:
+            return
+        try:
+            import os
+            # forget files that no longer exist
+            self.data = {k: v for k, v in self.data.items() if os.path.exists(k)}
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"version": self.VERSION, "files": self.data}), encoding="utf-8")
+            tmp.replace(self.path)
+            self.dirty = False
+        except Exception:
+            pass

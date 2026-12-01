@@ -7,7 +7,8 @@ import { StatusBarManager } from '../ui/statusBar';
 import { SessionTreeProvider } from '../tree/sessionTreeProvider';
 import { ProjectNode, SessionNode } from '../tree/treeNodes';
 import { withCliProgress } from '../ui/progressReporter';
-import { getServerUrl, getDefaultRepo, isEncryptionEnabled, isIncludeSubagents } from '../config/settings';
+import { getServerUrl, getDefaultRepo, getTransferTimeoutMs, isEncryptionEnabled, isIncludeSubagents } from '../config/settings';
+import { configGroups } from '../config/claudeDirs';
 import { SessionIndexEntry } from '../types';
 
 function getWorkspacePath(): string | undefined {
@@ -28,19 +29,17 @@ interface SessionCandidate {
 }
 
 async function detectCurrentSessions(workspacePath: string): Promise<SessionCandidate[]> {
-  const claudeDir = path.join(os.homedir(), '.claude');
-  const projectsDir = path.join(claudeDir, 'projects');
   const encoded = encodeProjectPath(workspacePath);
 
-  // Try to find the project dir
+  // Find the project dir in any configured Claude config dir
   let projectDir: string | undefined;
-  try {
-    const entries = fs.readdirSync(projectsDir);
-    projectDir = entries
-      .map(e => path.join(projectsDir, e))
-      .find(e => path.basename(e).toLowerCase() === encoded);
-  } catch {
-    return [];
+  for (const g of configGroups()) {
+    try {
+      projectDir = fs.readdirSync(g.projectsDir)
+        .map(e => path.join(g.projectsDir, e))
+        .find(e => path.basename(e).toLowerCase() === encoded);
+    } catch { /* missing dir */ }
+    if (projectDir) { break; }
   }
 
   if (!projectDir) { return []; }
@@ -213,7 +212,7 @@ export function registerPushCommand(
         const result = await withCliProgress('Claude Sync: Pushing session...', async (progress) => {
           return runner.run(args, {
             cwd: getWorkspacePath(),
-            timeoutMs: 30 * 60_000,  // big sessions (hundreds of MB) take a while
+            timeoutMs: getTransferTimeoutMs(),  // big sessions (hundreds of MB) take a while
             onLine: (line) => {
               lastLine = line;
               if (line.includes('Exporting')) {
@@ -244,7 +243,7 @@ export function registerPushCommand(
             const pullArgs = ['sync-pull', sessionId.slice(0, 8), '--bundle-file', latest[1], '--as-copy',
               '--copy-label', who];
             if (folder) { pullArgs.push('--project-path', folder); }
-            const r = await runner.run(pullArgs, { timeoutMs: 30 * 60_000 });
+            const r = await runner.run(pullArgs, { timeoutMs: getTransferTimeoutMs() });
             if (r.exitCode === 0) {
               vscode.window.showInformationMessage(`Claude Sync: ${who}'s version was imported as a new session next to yours.`);
             } else {

@@ -368,12 +368,9 @@ def _project_info(exporter: SessionExporter, session_id: str):
 
 
 def find_local_session(session_id: str) -> Optional[Path]:
-    root = Path.home() / ".claude" / "projects"
-    if not root.exists():
-        return None
-    for p in root.glob(f"*/{session_id}.jsonl"):
-        return p
-    return None
+    """The session's .jsonl in any configured Claude config dir (None if not local)."""
+    from .claude_dirs import find_session
+    return find_session(session_id)[1]
 
 
 # ---------------------------------------------------------------------------
@@ -457,7 +454,8 @@ def push_session(backend: Backend, session_id: str, *, compress: bool = True, en
 
 def pull_version(backend: Backend, version: Dict, *, project_path: str, force: bool = False,
                  no_overwrite: bool = True, as_copy: bool = False, copy_label: Optional[str] = None,
-                 save_local_first: bool = False, passphrase_prompt=None, echo=print) -> Dict:
+                 save_local_first: bool = False, passphrase_prompt=None,
+                 target_dir: Optional[str] = None, echo=print) -> Dict:
     """
     Import one version. Never overwrites a local session unless `force` (or
     `save_local_first`, which first pushes the local state as a tagged version).
@@ -495,7 +493,8 @@ def pull_version(backend: Backend, version: Dict, *, project_path: str, force: b
         importer = SessionImporter()
         importer.import_session(str(path), force=force, project_path_override=project_path,
                                 no_overwrite=no_overwrite and not force, as_copy=as_copy,
-                                copy_label=copy_label or version.get("tag") or version.get("device") or None)
+                                copy_label=copy_label or version.get("tag") or version.get("device") or None,
+                                target_dir=target_dir)
         project_dir = getattr(importer, "last_project_dir", None)
         new_sid = getattr(importer, "last_session_id", sid)
         # The imported copy corresponds to this version: it is the parent of the

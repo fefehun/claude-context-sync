@@ -41,7 +41,9 @@ export function parseListOutput(text: string): SessionEntry[] {
     if (!current) { continue; }
 
     const trimmed = line.trim();
-    if (trimmed.startsWith('Project name:')) {
+    if (trimmed.startsWith('Config:')) {
+      current.configGroup = trimmed.replace('Config:', '').trim();
+    } else if (trimmed.startsWith('Project name:')) {
       current.projectName = trimmed.replace('Project name:', '').trim();
     } else if (trimmed.startsWith('Name:')) {
       current.sessionName = trimmed.replace('Name:', '').trim();

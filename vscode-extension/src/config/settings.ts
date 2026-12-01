@@ -75,6 +75,20 @@ export function getWatchArgs(): string[] {
   return args;
 }
 
+/** Claude config dirs to use; empty = $CLAUDE_CONFIG_DIR, else ~/.claude. */
+export function getClaudeDirs(): string[] {
+  const v = cfg().get<string[]>('claudeDirs', []);
+  return Array.isArray(v) ? v.filter(x => typeof x === 'string') : [];
+}
+
+export function getListTimeoutMs(): number {
+  return Math.max(10, cfg().get<number>('listTimeoutSeconds', 300)) * 1000;
+}
+
+export function getTransferTimeoutMs(): number {
+  return Math.max(1, cfg().get<number>('transferTimeoutMinutes', 60)) * 60_000;
+}
+
 export function isIncludeSubagents(): boolean {
   return cfg().get<boolean>('includeSubagents', false);
 }

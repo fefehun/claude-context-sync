@@ -16,7 +16,7 @@ import json
 import shutil
 import sys
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 CLAUDE_SETTINGS = Path.home() / ".claude" / "settings.json"
 
@@ -67,27 +67,32 @@ def _build_hooks() -> Dict[str, Any]:
 
 
 class HooksManager:
-    """Manages claude-context-sync hooks in ~/.claude/settings.json"""
+    """Manages claude-context-sync hooks in a Claude config dir's settings.json"""
+
+    def __init__(self, settings_path: Optional[Path] = None):
+        # Default: ~/.claude/settings.json; the CLI passes each configured
+        # config dir's settings.json (CLAUDE_CONFIG_DIR / --claude-dir)
+        self.settings_path = Path(settings_path) if settings_path else CLAUDE_SETTINGS
 
     def _read_settings(self) -> Dict[str, Any]:
         """Read settings.json, returning empty dict if it doesn't exist."""
-        if CLAUDE_SETTINGS.exists():
-            with open(CLAUDE_SETTINGS, "r", encoding="utf-8") as f:
+        if self.settings_path.exists():
+            with open(self.settings_path, "r", encoding="utf-8") as f:
                 return json.load(f)
         return {}
 
     def _write_settings(self, settings: Dict[str, Any]) -> None:
         """Write settings.json, creating parent directories if needed."""
-        CLAUDE_SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-        with open(CLAUDE_SETTINGS, "w", encoding="utf-8") as f:
+        self.settings_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.settings_path, "w", encoding="utf-8") as f:
             json.dump(settings, f, indent=2)
             f.write("\n")
 
     def _backup_settings(self) -> Path:
         """Create a backup of settings.json before modifying it."""
-        backup = CLAUDE_SETTINGS.with_suffix(".json.bak")
-        if CLAUDE_SETTINGS.exists():
-            shutil.copy2(CLAUDE_SETTINGS, backup)
+        backup = self.settings_path.with_suffix(".json.bak")
+        if self.settings_path.exists():
+            shutil.copy2(self.settings_path, backup)
         return backup
 
     def _hook_already_installed(self, event_hooks: list) -> bool:
@@ -176,7 +181,7 @@ class HooksManager:
         Returns:
             Dict mapping event name to status: "removed" or "not_found"
         """
-        if not CLAUDE_SETTINGS.exists():
+        if not self.settings_path.exists():
             return {event: "not_found" for event in MANAGED_EVENTS}
 
         self._backup_settings()

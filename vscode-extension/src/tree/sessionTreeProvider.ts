@@ -3,7 +3,8 @@ import { CliRunner } from '../cli/cliRunner';
 import { parseListOutput } from '../cli/outputParser';
 import { readLocalBackups, LocalBackup } from '../cli/bundleReader';
 import { SessionEntry } from '../types';
-import { ProjectNode, SessionNode, BackupProjectNode, BackupNode, TreeNode } from './treeNodes';
+import { ConfigGroupNode, MessageNode, ProjectNode, SessionNode, BackupProjectNode, BackupNode, TreeNode } from './treeNodes';
+import { getListTimeoutMs } from '../config/settings';
 
 export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   private _onDidChangeTreeData = new vscode.EventEmitter<TreeNode | undefined | void>();
@@ -15,6 +16,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   private loading = false;
   private loaded = false;
   private inFlight = false;
+  private lastError = '';
 
   constructor(private runner: CliRunner) {}
 
@@ -33,11 +35,22 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   }
 
   private async loadSessions(): Promise<void> {
-    const result = await this.runner.run(['list', '--limit', '200']);
+    const result = await this.runner.run(['list', '--limit', '5000'], { timeoutMs: getListTimeoutMs() });
     this.loading = false;
     this.loaded = true;
+    this.lastError = '';
     if (result.exitCode === 0) {
       this.sessions = parseListOutput(result.stdout);
+    } else if (result.reason) {
+      // Timeout / killed: say why instead of showing an empty panel
+      this.lastError = `Listing ${result.reason}` + (result.timedOut
+        ? ' — increase claudeContextSync.listTimeoutSeconds (the first listing of many big sessions is slow; later ones use a cache)'
+        : '');
+      vscode.window.showWarningMessage(`Claude Sync: ${this.lastError}`, 'Open Settings').then(a => {
+        if (a === 'Open Settings') {
+          vscode.commands.executeCommand('workbench.action.openSettings', 'claudeContextSync.listTimeoutSeconds');
+        }
+      });
     } else if (!this.sessions.length) {
       // Keep showing the previous list on a transient error; only clear if empty anyway
       this.sessions = [];
@@ -75,7 +88,19 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     }
 
     if (!element) {
-      return this.buildProjectNodes();
+      if (this.lastError && !this.sessions.length) {
+        return [new MessageNode(this.lastError, 'error', this.lastError,
+          { command: 'claudeContextSync.refreshLocal', title: 'Retry' })];
+      }
+      const groups = [...new Set(this.sessions.map(s => s.configGroup ?? ''))];
+      if (groups.length > 1) {
+        return groups.map(g => new ConfigGroupNode(g, this.sessions.filter(s => (s.configGroup ?? '') === g)));
+      }
+      return this.buildProjectNodes(this.sessions);
+    }
+
+    if (element instanceof ConfigGroupNode) {
+      return this.buildProjectNodes(element.sessions);
     }
 
     if (element instanceof ProjectNode) {
@@ -112,9 +137,9 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     return [];
   }
 
-  private buildProjectNodes(): ProjectNode[] {
+  private buildProjectNodes(source: SessionEntry[]): ProjectNode[] {
     const map = new Map<string, SessionEntry[]>();
-    for (const s of this.sessions) {
+    for (const s of source) {
       const dir = s.projectDir || 'unknown';
       if (!map.has(dir)) { map.set(dir, []); }
       map.get(dir)!.push(s);

@@ -148,3 +148,38 @@ test('backup versions never count as latest', () => {
   assert.ok(String(new RemoteVersionNode(g.versions[0], 'ffffffff').label).includes('(saved before overwrite)'));
   assert.ok(!String(new RemoteVersionNode(g.versions[0], 'ffffffff').label).includes('latest'));
 });
+
+test('list parser reads Config and Local panel groups per config dir', async () => {
+  const two = `Session ID: aaaaaaaa-1
+  Name: A
+  Messages: 1
+  Project: -p
+  Config: /config/.claude
+Session ID: bbbbbbbb-2
+  Name: B
+  Messages: 1
+  Project: -q
+  Config: /other/.claude
+`;
+  const e = parseListOutput(two);
+  assert.strictEqual(e[0].configGroup, '/config/.claude');
+  const runner = { run: async () => ({ exitCode: 0, stdout: two, stderr: '', timedOut: false }) };
+  const p = new SessionTreeProvider(runner as any);
+  p.refresh();
+  await new Promise(r => setTimeout(r, 20));
+  const top = p.getChildren() as any[];
+  assert.deepStrictEqual(top.map(n => n.group), ['/config/.claude', '/other/.claude']);
+  assert.strictEqual((p.getChildren(top[0]) as any[])[0].constructor.name, 'ProjectNode');
+});
+
+test('timeout shows a reason row instead of an empty panel', async () => {
+  const runner = { run: async () => ({ exitCode: 1, stdout: '', stderr: '', timedOut: true, reason: 'timed out after 300 s and was stopped' }) };
+  const vs = require('vscode');
+  vs.window.showWarningMessage = () => ({ then() { /* no-op */ } });
+  vs.commands = { executeCommand() { /* no-op */ } };
+  const p = new SessionTreeProvider(runner as any);
+  p.refresh();
+  await new Promise(r => setTimeout(r, 20));
+  const label = String((p.getChildren() as any[])[0].label);
+  assert.ok(label.includes('timed out after 300 s') && label.includes('listTimeoutSeconds'));
+});

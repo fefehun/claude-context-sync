@@ -1,7 +1,8 @@
 import * as cp from 'child_process';
 import * as vscode from 'vscode';
 import { CliResult } from '../types';
-import { getDefaultRepo, getDeviceName, getServerUrl } from '../config/settings';
+import { getClaudeDirs, getDefaultRepo, getDeviceName, getServerUrl } from '../config/settings';
+import * as nodePath from 'path';
 
 /** Hide secrets (e.g. the server token) before command lines are written to the log. */
 export function maskSecrets(args: string[]): string[] {
@@ -38,8 +39,14 @@ export class CliRunner {
 
   /** Pass the configured device name to the CLI (used as device metadata on push). */
   private buildEnv(): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = { ...process.env };
     const device = getDeviceName().trim();
-    return device ? { ...process.env, CLAUDE_SYNC_DEVICE: device } : process.env;
+    if (device) { env['CLAUDE_SYNC_DEVICE'] = device; }
+    // Configured Claude config dirs: if set, the CLI uses ONLY these
+    const dirs = getClaudeDirs().map(d => d.trim()).filter(Boolean);
+    if (dirs.length) { env['CLAUDE_SYNC_CLAUDE_DIRS'] = dirs.join(nodePath.delimiter); }
+    else { delete env['CLAUDE_SYNC_CLAUDE_DIRS']; }
+    return env;
   }
 
   async run(
@@ -99,7 +106,7 @@ export class CliRunner {
         processChunk(data, true);
       });
 
-      child.on('close', (code) => {
+      child.on('close', (code, signal) => {
         clearTimeout(timer);
         // flush remaining buffer
         if (lineBuffer.trim()) {
@@ -108,12 +115,20 @@ export class CliRunner {
         }
         // stdout takes precedence: if stdout has content, treat as success regardless of stderr
         const effectiveCode = (code ?? 1);
-        this.outputChannel.appendLine(`[exit: ${effectiveCode}]`);
+        let reason: string | undefined;
+        if (timedOut) {
+          reason = `timed out after ${Math.round(timeout / 1000)} s and was stopped`;
+        } else if (signal) {
+          reason = `was killed by ${signal}` + (signal === 'SIGKILL' ? ' (out of memory?)' : '');
+        }
+        this.outputChannel.appendLine(reason ? `[${args[0]} ${reason}] [exit: ${effectiveCode}]` : `[exit: ${effectiveCode}]`);
         resolve({
           exitCode: effectiveCode,
           stdout,
           stderr,
-          timedOut
+          timedOut,
+          signal,
+          reason
         });
       });
 

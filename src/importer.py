@@ -35,8 +35,10 @@ class SessionImporter:
         Args:
             transformer: PathTransformer for path denormalization
         """
+        from .claude_dirs import groups
         self.transformer = transformer or PathTransformer()
-        self.claude_dir = Path.home() / ".claude"
+        # Default target; import_session() picks the right configured dir
+        self.claude_dir = groups()[0].primary
 
     def read_bundle(self, bundle_path: str) -> Dict:
         """
@@ -269,7 +271,8 @@ class SessionImporter:
                        project_path_override: Optional[str] = None,
                        no_overwrite: bool = False,
                        as_copy: bool = False,
-                       copy_label: Optional[str] = None) -> bool:
+                       copy_label: Optional[str] = None,
+                       target_dir: Optional[str] = None) -> bool:
         """
         Import a session from a bundle file.
 
@@ -282,6 +285,9 @@ class SessionImporter:
                 session stays untouched; the copy is titled "<name> (<copy_label>)".
             copy_label: Label for the copy's title (e.g. the source device);
                 defaults to the bundle's sourceDevice.
+            target_dir: Claude config dir to import into (when several are
+                configured). The dir where the session already exists always
+                wins; default: the first configured dir.
             no_overwrite: If True (and not force), refuse to import when the
                 session already exists locally in ANY project (raises
                 FileExistsError) instead of backing it up and overwriting it.
@@ -320,6 +326,13 @@ class SessionImporter:
 
         if 'sessionId' not in metadata:
             metadata['sessionId'] = session_id
+
+        # Which configured Claude config dir to import into (0.8.1)
+        from .claude_dirs import find_session, group_for
+        existing_group, _ = find_session(session_id)
+        target_group = existing_group or group_for(target_dir)
+        self.claude_dir = target_group.primary
+        print(f"Claude config dir: {target_group.label}")
 
         if as_copy:
             session_id, messages = self._as_copy(session_id, messages,
@@ -363,9 +376,11 @@ class SessionImporter:
 
         if no_overwrite and not force:
             existing = [session_file] if session_file.exists() else []
-            projects_root = Path.home() / ".claude" / "projects"
-            if projects_root.exists():
-                existing += [p for p in projects_root.glob(f"*/{session_id}.jsonl") if p != session_file]
+            from .claude_dirs import groups as _groups
+            for g in _groups():
+                if g.projects_dir.exists():
+                    existing += [p for p in g.projects_dir.glob(f"*/{session_id}.jsonl")
+                                 if p.resolve() != session_file.resolve()]
             if existing:
                 raise FileExistsError(
                     f"Session {session_id} already exists locally ({existing[0].parent.name}); "

@@ -114,9 +114,25 @@ def _extract_project_from_bundle(bundle_path: str) -> str:
 
 @click.group()
 @click.version_option(version=__version__)
-def cli():
+@click.option('--claude-dir', 'claude_dirs', multiple=True, metavar='DIR',
+              help='Claude config dir(s) to use (repeatable). If given, ONLY these are used; '
+                   'default: $CLAUDE_CONFIG_DIR, else ~/.claude')
+def cli(claude_dirs):
     """Claude Context Sync - Transfer Claude Code sessions between devices"""
-    pass
+    if claude_dirs:
+        import os as _os
+        from .claude_dirs import ENV_DIRS
+        _os.environ[ENV_DIRS] = _os.pathsep.join(claude_dirs)
+
+
+@cli.command('claude-dirs')
+def claude_dirs_cmd():
+    """Show the Claude config dirs in use (dirs sharing the same projects/ are one group)."""
+    from .claude_dirs import groups
+    for i, g in enumerate(groups(), 1):
+        exists = "" if g.projects_dir.is_dir() else "  (no projects/ yet)"
+        click.echo(f"[{i}] {g.label}{exists}")
+        click.echo(f"    projects: {g.key}")
 
 
 @cli.command()
@@ -207,6 +223,8 @@ def list(project, limit):
                 click.echo(f"  Project: {project_dir}")
             if session.get('projectName'):
                 click.echo(f"  Project name: {session['projectName']}")
+            if session.get('_configGroup'):
+                click.echo(f"  Config: {session['_configGroup']}")
             click.echo()
 
         if len(sessions) >= limit:
@@ -536,13 +554,15 @@ def _push_all_projects(repo, compress: bool, encrypt: bool, verbose: bool,
     from .sync_core import unchanged_since_sync
     from .server_client import ServerUnavailable
     backend = _backend(repo)
-    projects_dir = Path.home() / ".claude" / "projects"
-    if not projects_dir.exists():
-        click.echo("[ERROR] No Claude projects directory found (~/.claude/projects).", err=True)
+    from .claude_dirs import all_projects_dirs, groups
+    if not any(g.projects_dir.is_dir() for g in groups()):
+        click.echo("[ERROR] No Claude projects directory found in: "
+                   + ", ".join(g.label for g in groups()), err=True)
         raise click.Abort()
 
+    # Every configured config dir; dirs sharing one projects/ (symlinks) count once
     candidates = []
-    for project_dir in sorted(p for p in projects_dir.iterdir() if p.is_dir()):
+    for _group, project_dir in all_projects_dirs():
         if only_project_dir and project_dir.name != only_project_dir:
             continue
         for jsonl in project_dir.glob("*.jsonl"):
@@ -781,8 +801,11 @@ def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, ve
 @click.option('--copy-label', default=None, help='With --as-copy: label for the title')
 @click.option('--save-local-first', is_flag=True, default=False,
               help='If the session exists locally: push the local state as a tagged (kept) version first, then overwrite')
+@click.option('--target-dir', default=None,
+              help='Claude config dir to import NEW sessions into when several are configured '
+                   '(a session that already exists stays in its dir; default: the first configured dir)')
 def sync_pull(session_id_prefix, repo, force, project_path, latest, auto, verbose, pull_all, bundle_file,
-              tag_name, no_overwrite, as_copy, copy_label, save_local_first):
+              tag_name, no_overwrite, as_copy, copy_label, save_local_first, target_dir):
     """Pull a session version and import it (same behaviour in git and server mode).
 
     Without SESSION_ID_PREFIX an interactive grouped picker is shown: choose
@@ -830,7 +853,7 @@ def sync_pull(session_id_prefix, repo, force, project_path, latest, auto, verbos
                     continue
                 try:
                     pull_version(backend, v, project_path=resolved, force=force, as_copy=as_copy,
-                                 copy_label=copy_label, echo=click.echo)
+                                 copy_label=copy_label, target_dir=target_dir, echo=click.echo)
                     click.echo(f"  [OK] {g['session_prefix']}  {g['session_name']}")
                     ok += 1
                 except Exception as e:
@@ -864,7 +887,7 @@ def sync_pull(session_id_prefix, repo, force, project_path, latest, auto, verbos
             label = f"  tag: {version['tag']}" if version.get("tag") else ""
             click.echo(f"[OK] Version: {version['filename']}  [{version.get('device') or '?'}]{label}\n")
         r = pull_version(backend, version, project_path=resolved, force=force, as_copy=as_copy,
-                         copy_label=copy_label, save_local_first=save_local_first,
+                         copy_label=copy_label, save_local_first=save_local_first, target_dir=target_dir,
                          passphrase_prompt=None if auto else
                          (lambda: click.prompt("Bundle is encrypted. Enter passphrase", hide_input=True)),
                          echo=click.echo)
@@ -1104,59 +1127,36 @@ def inbox_cmd(pull_share_id, project_path, force, as_copy):
 
 
 @cli.command('hooks-install')
-@click.option('--force', is_flag=True, default=False,
-              help='Overwrite existing hooks with the current version')
+@click.option('--force', is_flag=True, default=False, help='Remove existing hooks and reinstall the current version')
 def hooks_install(force):
     """Install the automatic push hook in Claude Code (SessionEnd).
 
-    After running this command, sessions are pushed automatically when you close
-    a Claude conversation. There is no automatic pull (it could overwrite local
-    sessions); an old SessionStart pull hook is removed. Pull manually instead.
-
-    If hooks are already installed, shows their current commands without modifying
-    anything. Use --force to update them to the current version.
-
-    Run 'hooks-uninstall' to remove the hooks.
+    The hook goes into the settings.json of EVERY configured Claude config dir
+    (--claude-dir / $CLAUDE_CONFIG_DIR / ~/.claude). Sessions are pushed when a
+    Claude conversation ends. There is no automatic pull (it could overwrite
+    local sessions); an old SessionStart pull hook is removed.
     """
+    from .claude_dirs import settings_files
     try:
-        manager = HooksManager()
-        results = manager.install(force=force)
-
-        installed = [e for e, s in results.items() if s == "installed"]
-        updated = [e for e, s in results.items() if s == "updated"]
-        already = [e for e, s in results.items() if s == "already_installed"]
-
-        if results.get("SessionStart") == "removed":
-            click.echo("[OK] Removed the old automatic pull hook (SessionStart) — pull manually from now on")
-
-        # Case 1: all already installed, no --force
-        if already and not installed and not updated:
-            cmds = manager.get_installed_commands()
-            click.echo("[--] Hooks already installed:")
-            for event in already:
-                cmd = cmds.get(event, "(command not found)")
-                click.echo(f"     {event:<14}: {cmd}")
-            click.echo()
-            click.echo("To update hooks to the current version, run:")
-            click.echo("  claude-sync hooks-install --force")
-            return
-
-        # Case 2: --force update
-        if updated:
-            click.echo(f"[OK] Hooks updated (force reinstall):")
-            for event in updated:
-                click.echo(f"     {event}: updated")
-        # Case 3: fresh install
-        if installed:
-            click.echo(f"[OK] Hooks installed: {', '.join(installed)}")
-
-        click.echo(f"\nHooks configured in: ~/.claude/settings.json")
-        click.echo(f"Backup saved to:      ~/.claude/settings.json.bak")
-        click.echo(f"\nFrom now on:")
-        click.echo(f"  - When you close a Claude session: sync-push runs automatically")
-        click.echo(f"  - Pulling is manual (extension or: claude-sync sync-pull)")
-        click.echo(f"\nTo remove hooks, run: claude-sync hooks-uninstall")
-
+        for path in settings_files():
+            manager = HooksManager(path)
+            results = manager.install(force=force)
+            click.echo(f"{path}:")
+            if results.get("SessionStart") == "removed":
+                click.echo("  [OK] Removed the old automatic pull hook (SessionStart)")
+            for event, status in results.items():
+                if event == "SessionStart":
+                    continue
+                if status == "already_installed":
+                    cmd = manager.get_installed_commands().get(event, "")
+                    click.echo(f"  [--] {event} hook already installed: {cmd}")
+                else:
+                    click.echo(f"  [OK] {event} hook {status}")
+        click.echo("\nFrom now on:")
+        click.echo("  - When you close a Claude session: sync-push runs automatically")
+        click.echo("  - Pulling is manual (extension or: claude-sync sync-pull)")
+        click.echo("A backup of each settings file is saved as settings.json.bak.")
+        click.echo("To update hooks: claude-sync hooks-install --force   To remove: claude-sync hooks-uninstall")
     except Exception as e:
         click.echo(f"[ERROR] Error installing hooks: {e}", err=True)
         raise click.Abort()
@@ -1164,21 +1164,13 @@ def hooks_install(force):
 
 @cli.command('hooks-uninstall')
 def hooks_uninstall():
-    """Remove automatic sync hooks from Claude Code settings."""
+    """Remove the automatic sync hooks from every configured Claude config dir (other hooks untouched)."""
+    from .claude_dirs import settings_files
     try:
-        manager = HooksManager()
-        results = manager.uninstall()
-
-        removed = [e for e, s in results.items() if s == "removed"]
-        not_found = [e for e, s in results.items() if s == "not_found"]
-
-        if removed:
-            click.echo(f"[OK] Hooks removed: {', '.join(removed)}")
-        if not_found:
-            click.echo(f"[--] Not found (already removed): {', '.join(not_found)}")
-
-        click.echo(f"\nBackup saved to: ~/.claude/settings.json.bak")
-
+        for path in settings_files():
+            results = HooksManager(path).uninstall()
+            removed = [e for e, st in results.items() if st == "removed"]
+            click.echo(f"{path}: " + (f"[OK] removed {', '.join(removed)}" if removed else "[--] no hooks found"))
     except Exception as e:
         click.echo(f"[ERROR] Error removing hooks: {e}", err=True)
         raise click.Abort()

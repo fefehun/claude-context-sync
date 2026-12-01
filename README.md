@@ -6,7 +6,7 @@
 
 **Claude Context Sync** is a CLI tool that exports and imports Claude Code sessions between devices. It solves the problem of absolute path differences between machines using a smart path-transformation system.
 
-**Current version: 0.8.0** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
+**Current version: 0.8.1** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
 
 **Features:**
 - Full session transfer: messages, file-history, and todos
@@ -31,6 +31,8 @@
 - **Safe pull** — never overwrites a local session unless you explicitly choose to; save your local state first (as a tagged version), or import the remote one **as a copy** under a new session ID
 - **Tags = keep** — tag a version ("start of laptop", "working login"); tagged versions are never deleted automatically
 - **Lineage** — every version records which version it was based on; pushing over a newer version from another machine warns you (⑂ parallel versions)
+- **Several Claude config dirs** — works with `CLAUDE_CONFIG_DIR` and with a list of config dirs (e.g. one per subscription); dirs that share `projects/` via symlinks are treated as one
+- **Fast listing of many big sessions** — a per-file cache means only changed session files are re-read
 - **Same behaviour in Git and server mode** — one implementation for both (server-only by nature: users, sharing, dashboard, retention)
 - **Versions and deletion** — the server keeps the newest N versions per session; delete sessions or single versions from the dashboard, the extension or the CLI (`sync-delete`)
 - **Claude memory sync** — per-project `memory/` files travel with your pushes and are merged without overwriting
@@ -402,7 +404,14 @@ Pushing everything at once: `claude-sync sync-push --all-projects --compress` (o
 
 Automatic push: `claude-sync hooks-install` (push when a Claude session ends) or `claude-sync watch --daemon` (push after `--idle-minutes`, default 5, at most once per `--min-interval-minutes`, default 30, per session). There is **no automatic pull**: pull manually from the extension or with `claude-sync sync-pull` (`--no-overwrite` refuses if the session exists locally, `--as-copy` imports under a new session ID).
 
-VSCode extension: set `claudeContextSync.serverUrl`, `claudeContextSync.serverToken` and optionally `claudeContextSync.deviceName`, `includeSubagents`, `autoSyncIdleMinutes`, `autoSyncMinIntervalMinutes`. Changes apply immediately; clearing `serverUrl` switches back to Git mode.
+VSCode extension: set `claudeContextSync.serverUrl`, `claudeContextSync.serverToken` and optionally `claudeContextSync.deviceName`, `claudeDirs`, `includeSubagents`, `autoSyncIdleMinutes`, `autoSyncMinIntervalMinutes`, `listTimeoutSeconds` (default 300), `transferTimeoutMinutes` (default 60). Changes apply immediately; clearing `serverUrl` switches back to Git mode. If a listing or transfer hits its time limit (or the CLI is killed), the extension says so (output, notification, and an error row with Retry) instead of showing an empty panel.
+
+**Several Claude config dirs (subscriptions):** Claude Code stores its data in `~/.claude`, or in `$CLAUDE_CONFIG_DIR`. Set `claudeContextSync.claudeDirs` (CLI: `--claude-dir DIR`, repeatable, before the command) to the dirs you use, e.g. `["/config/.claude", "/config/.claude-alter"]`:
+- if the list is set, **only** these dirs are used; if it is empty, `$CLAUDE_CONFIG_DIR` is used, else `~/.claude`;
+- dirs whose `projects/` resolves to the same real folder (e.g. `.claude-alter/projects -> .claude/projects`, a common way to share sessions between two subscriptions) are one group: every session is listed and pushed once, labelled `/config/.claude (+ /config/.claude-alter)`;
+- truly separate dirs appear as separate groups in Local Sessions; Push All covers all of them; a pull of a session that is new on this machine asks which dir to use (CLI: `sync-pull --target-dir DIR`, default: the first dir) — a session that already exists stays where it is;
+- `hooks-install` writes the hook into the `settings.json` of every configured dir; Auto Sync watches every real `projects/` folder once;
+- `claude-sync claude-dirs` shows the dirs and groups in use.
 
 **Claude memory:** each push also uploads the project's `~/.claude/projects/<project>/memory/` files (server, or `_memory/<project>/` in the Git repo). After a pull, missing memory files are added; a file that differs keeps your local version and the remote one is saved next to it as `<name>.remote.md`.
 
@@ -535,6 +544,20 @@ claude-sync config --device-id desktop --projects-path "C:/Users/<username>/Docu
 # Linux / macOS
 claude-sync config --device-id laptop --projects-path "/home/<username>/projects" --set-current
 ```
+
+---
+
+### `claude-sync claude-dirs`
+
+Show the Claude config dirs in use and how they are grouped (dirs sharing the same `projects/` folder count once).
+
+```bash
+claude-sync --claude-dir /config/.claude --claude-dir /config/.claude-alter claude-dirs
+# [1] /config/.claude (+ /config/.claude-alter)
+#     projects: /config/.claude/projects
+```
+
+`--claude-dir DIR` (repeatable) is a global option and goes before the command; when given, only these dirs are used. Without it: `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
 
 ---
 
@@ -1145,6 +1168,10 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 - [x] VSCode extension: restarts watcher daemon on activation when `autoSync` was ON
 - [x] Docker support for the central server (Dockerfile + docker-compose.yml)
 - [x] Admin web dashboard at `/admin/` with session management and sharing overview
+
+### v0.8.1 (fork, extension + CLI only)
+- [x] Several Claude config dirs: `claudeDirs` setting / `--claude-dir` (only these are used when set), `$CLAUDE_CONFIG_DIR`, symlinked dirs grouped, Local Sessions grouped per dir, pull target (`--target-dir` / pick), hooks and Auto Sync per dir, `claude-dirs` command
+- [x] Listing cache (only changed session files are re-read), configurable time limits (`listTimeoutSeconds`, `transferTimeoutMinutes`), clear timeout / killed messages
 
 ### v0.8.0 (fork)
 - [x] Tags (tag = keep; never removed by retention): push with tag, tag/untag from the extension, the dashboard and the CLI (`sync-tag`), pull a tagged version (`--tag`), pull any version as a copy

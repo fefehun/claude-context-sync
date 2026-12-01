@@ -2,7 +2,7 @@
   "name": "claude-context-sync",
   "displayName": "Claude Context Sync (fefehun)",
   "description": "Sync Claude Code sessions between machines via a self-hosted server or Git — with device and session names",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "publisher": "fefehun",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -82,6 +82,27 @@
           "type": "boolean",
           "default": false,
           "description": "Automatically sync sessions in the background using the file watcher daemon.",
+          "scope": "machine"
+        },
+        "claudeContextSync.claudeDirs": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "markdownDescription": "Claude config directories to use, e.g. `[\"/config/.claude\", \"/config/.claude-alter\"]`. If set, **only these** are used. Empty = `$CLAUDE_CONFIG_DIR`, else `~/.claude`. Directories whose `projects/` is the same real folder (symlinks) are treated as one, so sessions are listed and pushed once.",
+          "scope": "machine"
+        },
+        "claudeContextSync.listTimeoutSeconds": {
+          "type": "number",
+          "default": 300,
+          "minimum": 10,
+          "description": "Time limit for listing local sessions. The first listing of many big sessions can be slow; later listings use a cache.",
+          "scope": "machine"
+        },
+        "claudeContextSync.transferTimeoutMinutes": {
+          "type": "number",
+          "default": 60,
+          "minimum": 1,
+          "description": "Time limit for pushing or pulling one session (big sessions take a while).",
           "scope": "machine"
         },
         "claudeContextSync.includeSubagents": {

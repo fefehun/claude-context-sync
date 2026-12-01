@@ -9,6 +9,7 @@ export interface SessionEntry {
   modified: string;
   projectDir: string;
   sessionName?: string; // readable name from the CLI "Name:" line (may be empty)
+  configGroup?: string; // Claude config dir group from the CLI "Config:" line
   projectName?: string; // readable project name from the CLI "Project name:" line
 }
 
@@ -69,6 +70,8 @@ export interface CliResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  signal?: string | null;   // set if the CLI process was killed by a signal
+  reason?: string;          // human-readable reason for timeout / kill
 }
 
 export interface CliLocation {

@@ -8,22 +8,8 @@ import { RemoteTreeProvider } from '../tree/remoteTreeProvider';
 import { RemoteSessionNode, RemoteVersionNode } from '../tree/treeNodes';
 import { withCliProgress } from '../ui/progressReporter';
 import { BundleGroup, latestVersion } from '../types';
-
-/**
- * Find a local copy of a session (any Claude project folder) by full ID or 8-char prefix.
- * Returns the project folder name, or undefined if the session is not present locally.
- */
-function findLocalSession(sessionIdOrPrefix: string): string | undefined {
-  const projectsDir = path.join(os.homedir(), '.claude', 'projects');
-  let dirs: string[];
-  try { dirs = fs.readdirSync(projectsDir); } catch { return undefined; }
-  for (const dir of dirs) {
-    let files: string[];
-    try { files = fs.readdirSync(path.join(projectsDir, dir)); } catch { continue; }
-    if (files.some(f => f.endsWith('.jsonl') && f.startsWith(sessionIdOrPrefix))) { return dir; }
-  }
-  return undefined;
-}
+import { configGroups, findLocalSession } from '../config/claudeDirs';
+import { getTransferTimeoutMs } from '../config/settings';
 
 function getWorkspacePath(): string | undefined {
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -183,7 +169,26 @@ export function registerPullCommand(
       let overwrite = false;
       let asCopy = false;
       let saveLocalFirst = false;
-      const existingDir = findLocalSession(fullSessionId || sessionPrefix);
+      const existing = findLocalSession(fullSessionId || sessionPrefix);
+      const existingDir = existing ? existing.projectDir : undefined;
+      let targetDir: string | undefined;
+      if (!existing) {
+        // New on this machine: with several SEPARATE config dirs, ask where it goes
+        const groups = configGroups();
+        if (groups.length > 1) {
+          const last = context.globalState.get<string>('pullTargetDir');
+          const items = groups.map(g => ({ label: g.label, dir: g.primary,
+            description: g.primary === last ? '(last used)' : '' }));
+          items.sort((a, b) => (a.dir === last ? -1 : b.dir === last ? 1 : 0));
+          const picked = await vscode.window.showQuickPick(items, {
+            title: 'Claude Sync: Pull into which Claude config dir?',
+            placeHolder: 'The session does not exist on this machine yet'
+          });
+          if (!picked) { return; }
+          targetDir = picked.dir;
+          context.globalState.update('pullTargetDir', targetDir);
+        }
+      }
       if (existingDir) {
         const SAVE = 'Save my local state first, then overwrite';
         const COPY = 'Import as copy';
@@ -240,6 +245,7 @@ export function registerPullCommand(
       const args = ['sync-pull', sessionPrefix,
         saveLocalFirst ? '--save-local-first' : overwrite ? '--force' : '--no-overwrite'];
       if (asCopy) { args.push('--as-copy', '--copy-label', sourceDevice || 'remote'); }
+      if (targetDir) { args.push('--target-dir', targetDir); }
       if (exactBundleFile) {
         args.push('--bundle-file', exactBundleFile);
       }
@@ -253,7 +259,7 @@ export function registerPullCommand(
       try {
         const result = await withCliProgress('Claude Sync: Pulling session...', async (progress) => {
           return runner.run(args, {
-            timeoutMs: 30 * 60_000,
+            timeoutMs: getTransferTimeoutMs(),
             onLine: (line) => {
               lastLine = line;
               if (line.includes('Fetching') || line.includes('Cloning')) {

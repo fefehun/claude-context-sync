@@ -209,15 +209,21 @@ class SessionWatcher:
 
     def start(self, blocking: bool = True):
         """Start watching. If blocking=True, runs until Ctrl-C or stop()."""
-        if not CLAUDE_PROJECTS_DIR.exists():
-            CLAUDE_PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
+        # Every configured Claude config dir; dirs whose projects/ is the same
+        # real directory (symlinks) are watched once, so nothing is pushed twice
+        from .claude_dirs import groups
+        roots = []
+        for g in groups():
+            g.projects_dir.mkdir(parents=True, exist_ok=True)
+            roots.append(g.projects_dir)
 
         handler = _DebounceHandler(self.repo_url, self.debounce_seconds, self.min_interval_seconds,
                                    self.with_subagents)
         self._observer = Observer()
-        self._observer.schedule(handler, str(CLAUDE_PROJECTS_DIR), recursive=True)
+        for root in roots:
+            self._observer.schedule(handler, str(root), recursive=True)
         self._observer.start()
-        _log(f"Watch started — monitoring {CLAUDE_PROJECTS_DIR} "
+        _log(f"Watch started — monitoring {', '.join(map(str, roots))} "
              f"(idle {self.debounce_seconds:.0f}s, min interval {self.min_interval_seconds:.0f}s per session)")
 
         if blocking:

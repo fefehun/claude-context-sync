@@ -68,6 +68,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       } else if (e.affectsConfiguration('claudeContextSync.deviceName')) {
         localTree.refresh();
       }
+      if (e.affectsConfiguration('claudeContextSync.claudeDirs')) {
+        outputChannel.appendLine('Claude config dirs changed: reloading local sessions');
+        localTree.refresh();
+        if (isAutoSync()) {
+          await runner.run(['watch', '--stop']).catch(() => undefined);
+          await runner.run(['watch', '--daemon', ...getWatchArgs()]).catch(() => undefined);
+        }
+      }
       if ((e.affectsConfiguration('claudeContextSync.autoSyncIdleMinutes') ||
            e.affectsConfiguration('claudeContextSync.autoSyncMinIntervalMinutes') ||
            e.affectsConfiguration('claudeContextSync.includeSubagents')) && isAutoSync()) {

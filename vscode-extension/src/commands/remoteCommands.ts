@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { CliRunner } from '../cli/cliRunner';
 import { RemoteTreeProvider, RemoteSort } from '../tree/remoteTreeProvider';
 import { RemoteSessionNode, RemoteVersionNode, formatSize } from '../tree/treeNodes';
-import { getServerUrl } from '../config/settings';
+import { getServerUrl, getTransferTimeoutMs } from '../config/settings';
 import { latestVersion } from '../types';
 
 /**
@@ -108,7 +108,7 @@ export function registerRemoteCommands(
       if (folder) { args.push('--project-path', folder); }
       const r = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: 'Claude Sync: Pulling as a copy...' },
-        () => runner.run(args, { timeoutMs: 30 * 60_000 }));
+        () => runner.run(args, { timeoutMs: getTransferTimeoutMs() }));
       if (r.exitCode === 0) {
         vscode.window.showInformationMessage(
           `Claude Sync: Imported as a new session (copy of ${target.v.timestamp}${target.v.tag ? ' — ' + target.v.tag : ''}). Your existing sessions were not touched.`);

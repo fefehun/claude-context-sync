@@ -9,6 +9,23 @@ import { decodeProjectDir, formatDate } from '../cli/outputParser';
 // Local tree nodes
 // ─────────────────────────────────────────────
 
+/** Top level of Local Sessions when several (separate) Claude config dirs are configured. */
+export class ConfigGroupNode extends vscode.TreeItem {
+  readonly sessions: SessionEntry[];
+  readonly group: string;
+
+  constructor(group: string, sessions: SessionEntry[]) {
+    super(group || '(config dir)', vscode.TreeItemCollapsibleState.Expanded);
+    this.id = `local:config:${group}`;
+    this.group = group;
+    this.sessions = sessions;
+    this.description = `${sessions.length} session${sessions.length !== 1 ? 's' : ''}`;
+    this.tooltip = `Claude config dir: ${group}`;
+    this.iconPath = new vscode.ThemeIcon('account');
+    this.contextValue = 'configGroup';
+  }
+}
+
 export class ProjectNode extends vscode.TreeItem {
   readonly sessions: SessionEntry[];
   readonly projectDir: string;
@@ -16,7 +33,7 @@ export class ProjectNode extends vscode.TreeItem {
   constructor(projectDir: string, sessions: SessionEntry[]) {
     const label = sessions.find(s => s.projectName)?.projectName || decodeProjectDir(projectDir);
     super(label, vscode.TreeItemCollapsibleState.Expanded);
-    this.id = `local:project:${projectDir}`;
+    this.id = `local:project:${sessions[0]?.configGroup ?? ''}:${projectDir}`;
     this.projectDir = projectDir;
     this.sessions = sessions;
     this.description = `${sessions.length} session${sessions.length !== 1 ? 's' : ''}`;
@@ -246,4 +263,4 @@ export class BackupNode extends vscode.TreeItem {
   }
 }
 
-export type TreeNode = ProjectNode | SessionNode | RemoteDeviceNode | RemoteProjectNode | RemoteSessionNode | RemoteVersionNode | MessageNode | BackupProjectNode | BackupNode | vscode.TreeItem;
+export type TreeNode = ConfigGroupNode | ProjectNode | SessionNode | RemoteDeviceNode | RemoteProjectNode | RemoteSessionNode | RemoteVersionNode | MessageNode | BackupProjectNode | BackupNode | vscode.TreeItem;
