@@ -355,6 +355,7 @@ class SessionImporter:
         print(f"Project directory: {project_dir}")
         # Remembered for follow-up steps (e.g. memory sync) by the caller
         self.last_project_dir = project_dir
+        self.last_session_id = session_id
         self.last_project_name = self._project_name_from_messages(messages) or Path(project_path).name
 
         # 6. Check if session already exists

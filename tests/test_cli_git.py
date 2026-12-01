@@ -27,15 +27,16 @@ def test_git_push_list_pull_memory_delete(home, tmp_path, git_remote):
     r = run_cli(home, "sync-push", SID, "--repo", git_remote, "--compress", env={"CLAUDE_SYNC_DEVICE": "laptop"})
     assert "SUCCESS" in r.stdout, r.stdout + r.stderr
     insp = clone(git_remote, tmp_path / "insp")
-    meta = json.loads(next((insp / "proja").glob("*.meta.json")).read_text())
+    meta = json.loads(next((insp / "projA").glob("*.meta.json")).read_text())
     assert meta["device"] == "laptop" and meta["session_name"] == "Login bug fix" and meta["client_version"]
     subject = subprocess.run(["git", "log", "-1", "--format=%s"], cwd=insp, capture_output=True, text=True).stdout
     body = subprocess.run(["git", "log", "-1", "--format=%b"], cwd=insp, capture_output=True, text=True).stdout
     log_all = subprocess.run(["git", "log", "--format=%s"], cwd=insp, capture_output=True, text=True).stdout
     assert any(l.startswith("sync: session 097f3474 | ") for l in log_all.splitlines())
-    assert (insp / "_memory" / "proja" / "MEMORY.md").exists()
+    assert (insp / "_memory" / "projA" / "MEMORY.md").exists()
     listing = run_cli(home, "sync-list", "--repo", git_remote).stdout
     assert "Found 1 bundle" in listing and "[laptop]" in listing and "Login bug fix" in listing
+    assert "— projA" in listing
 
     other = tmp_path / "homeB"
     other.mkdir()
@@ -46,7 +47,7 @@ def test_git_push_list_pull_memory_delete(home, tmp_path, git_remote):
     r = run_cli(home, "sync-delete", "097f3474", "--repo", git_remote, "--yes")
     assert "Deleted 1" in r.stdout
     subprocess.run(["git", "pull", "-q"], cwd=insp, capture_output=True)
-    assert not list((insp / "proja").glob("*.bundle.gz")) if (insp / "proja").exists() else True
+    assert not list((insp / "projA").glob("*.bundle.gz")) if (insp / "projA").exists() else True
 
 
 def test_hooks_no_auto_pull(home):

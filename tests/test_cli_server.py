@@ -25,7 +25,7 @@ def test_bulk_push_names_and_skip_unchanged(home, server_user):
     assert rows["11111111"]["project"] == "alpha" and rows["22222222"]["project"] == "beta"
     assert rows["22222222"]["client_version"]
     listing = run_cli(home, "sync-list").stdout
-    assert "[dev1]  alpha  |  Alpha one" in listing
+    assert "alpha  [dev1]  |  Alpha one" in listing
     r = run_cli(home, "sync-push", "--all-projects", "--compress")
     assert "pushed: 0, unchanged: 2" in r.stdout
     r = run_cli(home, "sync-push", "--session", SID1, "--compress", "--if-changed")

@@ -4,9 +4,14 @@
 <h1>Sessions</h1>
 
 {% if message %}<div class="alert alert-success">{{ message }}</div>{% endif %}
+{% if kept %}
+<p style="margin:0 0 12px 0;">Kept (tagged) versions:
+  {% for u, k in kept.items() %}<span class="mono">{{ u }}</span>: {{ k.count }} ({{ "%.1f" | format(k.size / 1048576) }} MB){% if not loop.last %} · {% endif %}{% endfor %}
+</p>
+{% endif %}
 
 <form method="GET" action="/admin/sessions" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:16px;">
-  <input type="search" name="q" value="{{ q }}" placeholder="Search name, device, project, ID, user" style="width:280px;">
+  <input type="search" name="q" value="{{ q }}" placeholder="Search name, device, project, ID, user, tag" style="width:300px;">
   <label>User
     <select name="user" onchange="this.form.submit()">
       <option value="">All users</option>
@@ -44,6 +49,7 @@
         <th>Project</th>
         <th>Session ID</th>
         <th>Versions</th>
+        <th>Kept</th>
         <th>Size</th>
         <th>Latest</th>
         <th></th>
@@ -58,9 +64,34 @@
             <table style="margin-top:6px;">
               {% for v in s.versions %}
               <tr>
-                <td class="mono" title="{{ v.filename }}">{{ v.modified[:19] | replace("T", " ") }}{% if loop.first %} (latest){% endif %}</td>
+                <td class="mono" title="{{ v.filename }}{% if v.parent %} — based on {{ v.parent }}{% endif %}">{{ v.modified[:19] | replace("T", " ") }}{% if loop.first %} (latest){% endif %}{% if v.diverged %} <span title="Parallel branch: another device pushed meanwhile">⑂</span>{% endif %}</td>
                 <td>{{ v.device or "—" }}</td>
                 <td>{{ "%.1f" | format(v.size / 1048576) }} MB</td>
+                <td>
+                  {% if v.tag %}
+                  <span title="Tagged {{ v.tagged_at[:16] | replace('T', ' ') }}{% if v.tagged_by %} by {{ v.tagged_by }}{% endif %}">📌 {{ v.tag }}</span>
+                  <form method="POST" action="/admin/sessions/tag" class="inline"
+                        onsubmit="return confirm('Remove the tag? The version then falls under normal retention and may be deleted.');">
+                    <input type="hidden" name="username" value="{{ s.username }}">
+                    <input type="hidden" name="prefix" value="{{ s.session_id }}">
+                    <input type="hidden" name="filename" value="{{ v.filename }}">
+                    <input type="hidden" name="untag" value="1">
+                    <input type="hidden" name="back" value="{{ request.url.path }}?{{ request.url.query }}">
+                    <button type="submit" class="btn btn-ghost">Remove tag</button>
+                  </form>
+                  {% else %}
+                  <form method="POST" action="/admin/sessions/tag" class="inline"
+                        onsubmit="return confirm('Tag and keep this version ({{ '%.1f' | format(v.size / 1048576) }} MB)? Tagged versions are never deleted automatically.');">
+                    <input type="hidden" name="username" value="{{ s.username }}">
+                    <input type="hidden" name="prefix" value="{{ s.session_id }}">
+                    <input type="hidden" name="filename" value="{{ v.filename }}">
+                    <input type="hidden" name="back" value="{{ request.url.path }}?{{ request.url.query }}">
+                    <input type="text" name="tag" placeholder="tag" maxlength="100" style="width:120px;">
+                    <button type="submit" class="btn btn-green">Tag &amp; keep</button>
+                  </form>
+                  {% endif %}
+                  {% if v.parent %}<div class="mono" style="opacity:.7;">based on {{ v.parent[:8] }}…{{ v.parent[-23:-10] }}</div>{% endif %}
+                </td>
                 <td>
                   <form method="POST" action="/admin/sessions/delete" class="inline"
                         onsubmit="return confirm('Delete this version of {{ s.session_name or s.session_prefix }}?');">
@@ -80,7 +111,8 @@
         <td class="mono">{{ s.username }}</td>
         <td>{{ s.project }}</td>
         <td title="{{ s.session_id }}"><span class="mono">{{ s.session_prefix }}</span></td>
-        <td>{{ s.versions | length }}</td>
+        <td>{{ s.versions | length }}{% if s.diverged %} <span title="Has parallel branches">⑂</span>{% endif %}</td>
+        <td>{% if s.tagged %}📌 {{ s.tagged }} ({{ "%.1f" | format(s.tagged_size / 1048576) }} MB){% else %}—{% endif %}</td>
         <td>{{ "%.1f" | format(s.size / 1048576) }} MB</td>
         <td>{{ s.modified[:16] | replace("T", " ") }}</td>
         <td>

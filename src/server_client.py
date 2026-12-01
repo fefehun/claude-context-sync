@@ -32,6 +32,10 @@ def save_server_config(data: dict):
     SERVER_CONFIG_FILE.write_text(json.dumps(data, indent=2))
 
 
+class ServerUnavailable(RuntimeError):
+    """The configured server could not be reached (no silent fallback to git)."""
+
+
 def get_server_url() -> Optional[str]:
     return get_server_config().get("server_url")
 
@@ -87,7 +91,7 @@ def push_bundle(bundle_path: Path, project: str, metadata: Optional[dict] = None
     try:
         import requests
         form = {"project": project, "filename": bundle_path.name}
-        for key in ("device", "session_name", "session_id", "client_version"):
+        for key in ("device", "session_name", "session_id", "client_version", "parent", "diverged", "tag"):
             if metadata and metadata.get(key):
                 form[key] = str(metadata[key])
         with open(bundle_path, "rb") as f:
@@ -258,3 +262,17 @@ def get_memory(project: str) -> dict:
         return {}
     resp.raise_for_status()
     return resp.json().get("files", {})
+
+
+def set_tag(session_prefix: str, filename: str, tag: Optional[str]) -> dict:
+    """Tag (keep) a version on the server, or remove its tag (tag=None)."""
+    import requests
+    url = get_server_url()
+    if tag:
+        resp = requests.post(f"{url}/api/sessions/{session_prefix}/tag", headers=_headers(),
+                             data={"filename": filename, "tag": tag}, timeout=60)
+    else:
+        resp = requests.delete(f"{url}/api/sessions/{session_prefix}/tag", headers=_headers(),
+                               params={"filename": filename}, timeout=60)
+    resp.raise_for_status()
+    return resp.json()

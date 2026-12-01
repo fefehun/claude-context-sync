@@ -186,6 +186,9 @@ def _group_sessions(bundles: list) -> list:
             "modified": latest["modified"],
             "size": sum(v["size"] for v in versions),
             "versions": versions,
+            "tagged": sum(1 for v in versions if v.get("tag")),
+            "tagged_size": sum(v["size"] for v in versions if v.get("tag")),
+            "diverged": any(v.get("diverged") for v in versions),
         })
     return result
 
@@ -216,16 +219,24 @@ def sessions_page(request: Request, user: Optional[str] = None, device: Optional
         needle = q.lower()
         sessions = [g for g in sessions if any(
             needle in (g.get(k) or "").lower()
-            for k in ("session_name", "device", "project", "session_id", "username"))]
+            for k in ("session_name", "device", "project", "session_id", "username"))
+            or any(needle in (v.get("tag") or "").lower() for v in g["versions"])]
     key, reverse = SORTS.get(sort, SORTS["latest"])
     sessions.sort(key=key, reverse=reverse)
+    # Kept (tagged) storage per user
+    kept: dict = {}
+    for b in all_bundles:
+        if b.get("tag"):
+            k = kept.setdefault(b["username"], {"count": 0, "size": 0})
+            k["count"] += 1
+            k["size"] += b["size"]
 
     return templates.TemplateResponse(
         "sessions.html",
         {"request": request, "sessions": sessions, "active": "sessions",
          "users": users, "devices": devices, "selected_user": user or "",
          "selected_device": device or "", "q": q or "", "sort": sort if sort in SORTS else "latest",
-         "message": msg or ""},
+         "message": msg or "", "kept": kept},
     )
 
 
@@ -242,6 +253,31 @@ async def delete_session_form(request: Request, username: str = Form(...), prefi
     except Exception as e:
         msg = f"Delete failed: {e}"
     # Only redirect back inside the admin UI
+    target = back if back.startswith("/admin/sessions") else "/admin/sessions"
+    sep = "&" if "?" in target else "?"
+    from urllib.parse import quote
+    return RedirectResponse(f"{target}{sep}msg={quote(msg)}", status_code=302)
+
+
+@router.post("/sessions/tag")
+async def tag_version_form(request: Request, username: str = Form(...), prefix: str = Form(...),
+                           filename: str = Form(...), tag: Optional[str] = Form(None),
+                           untag: Optional[str] = Form(None), back: str = Form("/admin/sessions")):
+    """Tag (= keep) a version, or remove its tag."""
+    admin, redirect = _require_admin(request)
+    if redirect:
+        return redirect
+    try:
+        if untag:
+            ok = storage.set_tag(username, prefix, filename, None)
+            msg = "Tag removed." if ok else "Version not found."
+        elif tag and tag.strip():
+            ok = storage.set_tag(username, prefix, filename, tag, by=admin["username"])
+            msg = f"Tagged and kept: {tag.strip()}" if ok else "Version not found."
+        else:
+            msg = "Enter a tag text."
+    except Exception as e:
+        msg = f"Tagging failed: {e}"
     target = back if back.startswith("/admin/sessions") else "/admin/sessions"
     sep = "&" if "?" in target else "?"
     from urllib.parse import quote

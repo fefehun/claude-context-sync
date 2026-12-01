@@ -42,11 +42,27 @@ def sanitize_project_name(name: str) -> str:
     return name or "sem-projeto"
 
 
+def readable_folder_name(name: str) -> str:
+    """
+    Folder name for a project — the SAME rule in git and server mode (0.8.0):
+    keep the readable name (case, spaces, accents) and only replace characters
+    that are unsafe in a path component. Empty -> "no-project".
+    """
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", (name or "").strip())
+    name = name.strip(" .")
+    return name[:200] or "no-project"
+
+
+def _looks_encoded(project: str) -> bool:
+    """Project names sent by clients < 0.6.2 were Claude's encoded paths."""
+    return project.startswith("-") or bool(re.match(r"^[A-Za-z]--", project))
+
+
 # Regex helpers used by multiple methods
 _UUID_RE = re.compile(
     r'([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', re.I
 )
-_TS_RE = re.compile(r'(\d{8}-\d{6})')
+_TS_RE = re.compile(r'(\d{8}-\d{6}(?:-\d{3})?)')
 
 
 def _is_bundle(name: str) -> bool:
@@ -93,6 +109,19 @@ class GitSync:
             cwd=cwd or self.local_dir,
             check=True
         )
+
+    def _push(self, attempts: int = 3) -> None:
+        """git push; if rejected because another machine pushed meanwhile, rebase and retry."""
+        for i in range(attempts):
+            try:
+                self._run(["git", "push"])
+                return
+            except subprocess.CalledProcessError as e:
+                err = (e.stderr or "") + (e.stdout or "")
+                retryable = any(k in err for k in ("rejected", "fetch first", "non-fast-forward", "failed to push"))
+                if not retryable or i == attempts - 1:
+                    raise
+                self._run(["git", "pull", "--rebase"])
 
     def _has_remote_commits(self) -> bool:
         """Check whether the remote has any commits (i.e., the repo is not empty)."""
@@ -179,7 +208,18 @@ class GitSync:
 
         self.ensure_repo()
 
-        folder = sanitize_project_name(project_name) if project_name else "sem-projeto"
+        folder = readable_folder_name(project_name)
+        # One folder per session (same rule as the server): a legacy encoded name
+        # reuses the folder the session already lives in; a readable name wins and
+        # the session's older versions are moved there.
+        existing = {Path(b["path"]).parent.name for b in self._list_local()
+                    if b["filename"].split("_", 1)[0] == session_id}
+        existing.discard("")
+        if existing and folder not in existing:
+            if _looks_encoded(folder):
+                folder = sorted(existing)[0]
+            else:
+                self._move_session_versions(session_id, folder)
         dest_dir = self.local_dir / folder
         dest_dir.mkdir(parents=True, exist_ok=True)
 
@@ -234,9 +274,33 @@ class GitSync:
 
         self._run(["git", "add", "--"] + files_to_add)
         self._run(commit_cmd)
-        self._run(["git", "push"])
+        self._push()
 
         return str(dest)
+
+    def _list_local(self) -> List[Dict]:
+        """list_bundles() without fetching first (repo already up to date)."""
+        return self.list_bundles(fetch=False)
+
+    def _move_session_versions(self, session_id: str, folder: str) -> None:
+        """git mv all versions (+ sidecars) of a session into `folder`."""
+        target = self.local_dir / folder
+        target.mkdir(parents=True, exist_ok=True)
+        for b in self._list_local():
+            if b["filename"].split("_", 1)[0] != session_id or b["project_folder"] == folder:
+                continue
+            src_rel = b["relative"]
+            names = [Path(src_rel)]
+            sidecar = Path(b["path"]).with_name(b["filename"] + META_SUFFIX)
+            if sidecar.exists():
+                names.append(sidecar.relative_to(self.local_dir))
+            for rel in names:
+                dst = f"{folder}/{Path(rel).name}"
+                try:
+                    self._run(["git", "mv", str(rel).replace("\\", "/"), dst])
+                except subprocess.CalledProcessError:
+                    shutil.move(str(self.local_dir / rel), str(self.local_dir / dst))
+                    self._run(["git", "add", "-A", "--", str(rel).replace("\\", "/"), dst])
 
     MEMORY_ROOT = "_memory"
 
@@ -245,7 +309,7 @@ class GitSync:
         if not files:
             return 0
         self.ensure_repo()
-        folder = sanitize_project_name(project_name)
+        folder = readable_folder_name(project_name)
         root = self.local_dir / self.MEMORY_ROOT / folder
         root.mkdir(parents=True, exist_ok=True)
         for name, content in files.items():
@@ -255,16 +319,47 @@ class GitSync:
         if not self._run(["git", "status", "--porcelain", "--", rel]).stdout.strip():
             return 0
         self._run(["git", "commit", "-m", f"memory: {project_name} ({len(files)} file(s))"])
-        self._run(["git", "push"])
+        self._push()
         return len(files)
 
     def get_memory(self, project_name: str) -> Dict[str, str]:
         """Return {filename: content} of a project's memory stored in the repo."""
-        root = self.local_dir / self.MEMORY_ROOT / sanitize_project_name(project_name)
+        root = self.local_dir / self.MEMORY_ROOT / readable_folder_name(project_name)
+        if not root.is_dir():
+            root = self.local_dir / self.MEMORY_ROOT / sanitize_project_name(project_name)  # pre-0.8.0
         if not root.is_dir():
             return {}
         return {f.name: f.read_text(encoding="utf-8", errors="replace")
                 for f in sorted(root.iterdir()) if f.is_file() and not f.name.startswith(".")}
+
+    def set_tag(self, filename: str, tag: Optional[str], who: str = "") -> bool:
+        """
+        Tag (keep) a version, or remove its tag (tag=None), by editing its
+        metadata sidecar in the repo, then commit + push. Returns False if not found.
+        """
+        self.ensure_repo()
+        match = next((b for b in self.list_bundles(fetch=False) if b["filename"] == filename), None)
+        if not match:
+            return False
+        sidecar = Path(match["path"]).with_name(filename + META_SUFFIX)
+        meta = _read_meta(Path(match["path"])) or {"session_id": filename.split("_", 1)[0]}
+        if tag:
+            meta["tag"] = " ".join(tag.split())[:100]
+            meta["tagged_at"] = datetime.now().isoformat(timespec="seconds")
+            if who:
+                meta["tagged_by"] = who
+        else:
+            for k in ("tag", "tagged_at", "tagged_by"):
+                meta.pop(k, None)
+        sidecar.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        rel = str(sidecar.relative_to(self.local_dir)).replace("\\", "/")
+        self._run(["git", "add", "--", rel])
+        if not self._run(["git", "status", "--porcelain", "--", rel]).stdout.strip():
+            return True
+        msg = f'tag: {filename[:8]} "{meta.get("tag")}"' if tag else f"untag: {filename[:8]}"
+        self._run(["git", "commit", "-m", msg])
+        self._push()
+        return True
 
     def delete_bundles(self, session_id_prefix: str, filename: Optional[str] = None) -> int:
         """
@@ -286,7 +381,7 @@ class GitSync:
         self._run(["git", "rm", "-q", "--"] + paths)
         what = filename or f"all versions of {session_id_prefix[:8]}"
         self._run(["git", "commit", "-m", f"delete: session {session_id_prefix[:8]} | {what}"])
-        self._run(["git", "push"])
+        self._push()
         return len(targets)
 
     def pull_bundle(self, session_id_prefix: str) -> Optional[str]:
@@ -302,24 +397,12 @@ class GitSync:
         Returns:
             Absolute path to the found bundle, or None if not found
         """
-        self.ensure_repo()
-
-        # Search project subfolders first (v0.5.0+ structure)
-        for subdir in self.local_dir.iterdir():
-            if not subdir.is_dir():
-                continue
-            if subdir.name.startswith(".") or subdir.name == "backups":
-                continue
-            for f in subdir.iterdir():
-                if f.is_file() and session_id_prefix in f.name and _is_bundle(f.name):
-                    return str(f)
-
-        # Backward compat: search flat root (pre-v0.5.0 bundles)
-        for f in self.local_dir.iterdir():
-            if f.is_file() and session_id_prefix in f.name and _is_bundle(f.name):
-                return str(f)
-
-        return None
+        # The LATEST version of the session (same as server mode); it used to
+        # return the first match found on disk, which could be an old version.
+        matches = [b for b in self.list_bundles() if b["filename"].startswith(session_id_prefix)]
+        if not matches:
+            return None
+        return max(matches, key=lambda b: (b["timestamp"], b["filename"]))["path"]
 
     def pull_bundle_by_filename(self, filename: str) -> Optional[str]:
         """Find a bundle by its exact filename (searches project subfolders then root)."""
@@ -341,7 +424,7 @@ class GitSync:
 
         return None
 
-    def list_bundles(self) -> List[Dict]:
+    def list_bundles(self, fetch: bool = True) -> List[Dict]:
         """
         List all bundles available in the repository.
 
@@ -357,7 +440,8 @@ class GitSync:
 
         Sorted by (project_folder, session_id_prefix, timestamp).
         """
-        self.ensure_repo()
+        if fetch:
+            self.ensure_repo()
 
         bundles = []
 

@@ -27,10 +27,13 @@ MAX_NAME_LENGTH = 200
 
 # Optional metadata sidecar written next to each bundle: {bundle_file}.meta.json
 META_SUFFIX = ".meta.json"
-META_FIELDS = ("device", "session_name", "session_id", "client_version")
+META_FIELDS = ("device", "session_name", "session_id", "client_version", "parent", "diverged", "tag")
 MAX_META_LENGTH = 200
 
-# Keep only the newest N versions of each session (0 = keep all)
+MAX_TAG_LENGTH = 100
+
+# Keep only the newest N UNTAGGED versions of each session (0 = keep all);
+# tagged versions are kept forever (tag = keep)
 KEEP_VERSIONS = int(os.environ.get("SYNC_KEEP_VERSIONS", "3") or 0)
 UPLOAD_CHUNK = 1024 * 1024
 TMP_PREFIX = ".upload-"
@@ -144,7 +147,7 @@ def prune_versions(username: str, key: str, keep: Optional[int] = None) -> int:
     keep = KEEP_VERSIONS if keep is None else keep
     if keep <= 0:
         return 0
-    bundles = sorted(_session_bundles(_user_dir(username), key),
+    bundles = sorted((f for f in _session_bundles(_user_dir(username), key) if not read_meta(f).get("tag")),
                      key=lambda f: (f.name.split("_", 1)[-1], f.stat().st_mtime), reverse=True)
     removed = 0
     for old in bundles[keep:]:
@@ -203,6 +206,10 @@ def _prepare_destination(username: str, project: str, filename: str) -> Path:
 
 def _finalize(dest: Path, username: str, meta: Optional[dict]) -> Path:
     cleaned = _clean_meta(meta)
+    if cleaned.get("tag"):
+        cleaned["tag"] = cleaned["tag"][:MAX_TAG_LENGTH]
+        cleaned["tagged_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        cleaned["tagged_by"] = cleaned.get("device", "")
     if cleaned:
         cleaned["uploaded_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         _meta_path(dest).write_text(json.dumps(cleaned, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -279,6 +286,11 @@ def list_bundles(username: str, project: Optional[str] = None) -> list[dict]:
                 "session_name": meta.get("session_name", ""),
                 "device": meta.get("device", ""),
                 "client_version": meta.get("client_version", ""),
+                "tag": meta.get("tag", ""),
+                "tagged_at": meta.get("tagged_at", ""),
+                "tagged_by": meta.get("tagged_by", ""),
+                "parent": meta.get("parent", ""),
+                "diverged": str(meta.get("diverged", "")).lower() in ("1", "true", "yes"),
             })
     return results
 
@@ -330,6 +342,32 @@ def get_bundle_by_name(username: str, filename: str) -> Optional[Path]:
 
 
 PREFIX_RE = re.compile(r"^[0-9A-Fa-f-]{8,36}$")
+
+
+def set_tag(username: str, session_prefix: str, filename: str, tag: Optional[str], by: str = "") -> bool:
+    """Tag (keep) a version or remove its tag (tag=None). Untagging re-applies retention."""
+    if not PREFIX_RE.match(session_prefix or ""):
+        raise InvalidPathComponent("Invalid session id prefix (at least 8 hex characters)")
+    safe_component(filename, "filename")
+    if not filename.startswith(session_prefix):
+        raise InvalidPathComponent("Filename does not belong to this session")
+    path = get_bundle_by_name(username, filename)
+    if path is None:
+        return False
+    meta = read_meta(path) or {"session_id": session_key(filename)}
+    if tag:
+        meta["tag"] = " ".join(str(tag).split())[:MAX_TAG_LENGTH]
+        meta["tagged_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        meta["tagged_by"] = by
+    else:
+        for k in ("tag", "tagged_at", "tagged_by"):
+            meta.pop(k, None)
+    tmp = path.with_name(f"{TMP_PREFIX}{uuid.uuid4().hex}")
+    tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, _meta_path(path))
+    if not tag:
+        prune_versions(username, session_key(filename))
+    return True
 
 
 def delete_bundle(username: str, session_prefix: str, filename: Optional[str] = None) -> int:

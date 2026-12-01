@@ -86,6 +86,9 @@ async def push_session(
     session_name: Optional[str] = Form(None),
     session_id: Optional[str] = Form(None),
     client_version: Optional[str] = Form(None),
+    parent: Optional[str] = Form(None),
+    diverged: Optional[str] = Form(None),
+    tag: Optional[str] = Form(None),
     user: dict = Depends(auth.get_current_user),
 ):
     """Upload a bundle file. project = project folder name, filename = bundle filename.
@@ -96,7 +99,7 @@ async def push_session(
     of the session are kept.
     """
     meta = {"device": device, "session_name": session_name, "session_id": session_id,
-            "client_version": client_version}
+            "client_version": client_version, "parent": parent, "diverged": diverged, "tag": tag}
     try:
         path, size = await storage.save_bundle_stream(
             user["username"], project, filename, file, MAX_UPLOAD_BYTES, meta=meta)
@@ -243,6 +246,42 @@ def list_users(admin: dict = Depends(auth.require_admin)):
 def admin_list_sessions(admin: dict = Depends(auth.require_admin)):
     """List all bundles from all users."""
     return {"bundles": storage.list_all_bundles()}
+
+
+@app.post("/api/sessions/{prefix}/tag")
+def tag_version(prefix: str, filename: str = Form(...), tag: str = Form(...),
+                user: dict = Depends(auth.get_current_user)):
+    """Tag (= keep) one of my versions."""
+    if not tag.strip():
+        raise HTTPException(status_code=400, detail="Empty tag")
+    if not storage.set_tag(user["username"], prefix, filename, tag, by=user["username"]):
+        raise HTTPException(status_code=404, detail="Version not found")
+    return {"ok": True, "filename": filename, "tag": tag.strip()[:storage.MAX_TAG_LENGTH]}
+
+
+@app.delete("/api/sessions/{prefix}/tag")
+def untag_version(prefix: str, filename: str, user: dict = Depends(auth.get_current_user)):
+    """Remove the tag of one of my versions (it returns to normal retention)."""
+    if not storage.set_tag(user["username"], prefix, filename, None):
+        raise HTTPException(status_code=404, detail="Version not found")
+    return {"ok": True, "filename": filename}
+
+
+@app.post("/api/admin/sessions/{username}/{prefix}/tag")
+def admin_tag_version(username: str, prefix: str, filename: str = Form(...), tag: str = Form(...),
+                      admin: dict = Depends(auth.require_admin)):
+    if not tag.strip():
+        raise HTTPException(status_code=400, detail="Empty tag")
+    if not storage.set_tag(username, prefix, filename, tag, by=admin["username"]):
+        raise HTTPException(status_code=404, detail="Version not found")
+    return {"ok": True}
+
+
+@app.delete("/api/admin/sessions/{username}/{prefix}/tag")
+def admin_untag_version(username: str, prefix: str, filename: str, admin: dict = Depends(auth.require_admin)):
+    if not storage.set_tag(username, prefix, filename, None):
+        raise HTTPException(status_code=404, detail="Version not found")
+    return {"ok": True}
 
 
 @app.delete("/api/admin/sessions/{username}/{prefix}")
