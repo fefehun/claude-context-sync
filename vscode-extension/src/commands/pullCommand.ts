@@ -182,19 +182,25 @@ export function registerPullCommand(
       // only continue after an explicit, modal "Overwrite" confirmation.
       let overwrite = false;
       let asCopy = false;
+      let saveLocalFirst = false;
       const existingDir = findLocalSession(fullSessionId || sessionPrefix);
       if (existingDir) {
+        const SAVE = 'Save my local state first, then overwrite';
         const COPY = 'Import as copy';
         const OVERWRITE = 'Overwrite local session';
         const answer = await vscode.window.showWarningMessage(
-          `Claude Sync: Session ${sessionPrefix} already exists on this machine (${existingDir}). ` +
-          `"${COPY}" keeps your local session and adds the remote one under a new ID; ` +
-          `"${OVERWRITE}" replaces the local session with the remote version.`,
+          `Claude Sync: Session ${sessionPrefix} already exists on this machine (${existingDir}).\n\n` +
+          `"${SAVE}" uploads your local state as a tagged (kept) version, then replaces it with the remote one (recommended).\n` +
+          `"${COPY}" keeps your local session and adds the remote one under a new ID.\n` +
+          `"${OVERWRITE}" replaces the local session (only a local backup is kept).`,
           { modal: true },
+          SAVE,
           COPY,
           OVERWRITE
         );
-        if (answer === COPY) {
+        if (answer === SAVE) {
+          saveLocalFirst = true;
+        } else if (answer === COPY) {
           asCopy = true;
         } else if (answer === OVERWRITE) {
           overwrite = true;
@@ -231,7 +237,8 @@ export function registerPullCommand(
       }
 
       // --no-overwrite also guards inside the CLI (e.g. if the session appeared meanwhile)
-      const args = ['sync-pull', sessionPrefix, overwrite ? '--force' : '--no-overwrite'];
+      const args = ['sync-pull', sessionPrefix,
+        saveLocalFirst ? '--save-local-first' : overwrite ? '--force' : '--no-overwrite'];
       if (asCopy) { args.push('--as-copy', '--copy-label', sourceDevice || 'remote'); }
       if (exactBundleFile) {
         args.push('--bundle-file', exactBundleFile);
@@ -267,6 +274,23 @@ export function registerPullCommand(
 
         if (success) {
           statusBar.setState('success', 'Session pulled successfully');
+          const saved = /Saved your local state first: (\S+) \(tag: ([^)]*)\)/.exec(result.stdout);
+          const already = /local state is already on the remote as (\S+)/.exec(result.stdout);
+          if (saved) {
+            vscode.window.showInformationMessage(`Claude Sync: Your previous local state was saved and kept: 📌 ${saved[2]}.`);
+          } else if (already) {
+            const TAG = 'Tag & keep that version';
+            vscode.window.showInformationMessage(
+              `Claude Sync: Your previous local state was already on the remote (${already[1]}); nothing extra uploaded.`, TAG
+            ).then(async a => {
+              if (a !== TAG) { return; }
+              const tag = await vscode.window.showInputBox({ title: 'Claude Sync: Tag & keep', placeHolder: 'tag' });
+              if (tag?.trim()) {
+                await runner.run(['sync-tag', sessionPrefix!, '--bundle-file', already[1], '--tag', tag.trim()]);
+                remoteTree.refresh();
+              }
+            });
+          }
           const whereMsg = targetProjectPath
             ? ` into "${lastSegment(targetProjectPath)}"`
             : '';

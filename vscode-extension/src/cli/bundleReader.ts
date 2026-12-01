@@ -16,7 +16,7 @@ import * as os from 'os';
 import { BundleGroup, BundleVersion } from '../types';
 
 const BUNDLE_EXTS = ['.bundle', '.bundle.gz', '.bundle.gz.enc'];
-const TIMESTAMP_RE = /_(\d{8}-\d{6})/;
+const TIMESTAMP_RE = /_(\d{8}-\d{6}(?:-\d{3})?)/;
 const SESSION_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
 
 export interface LocalBundle {
@@ -30,18 +30,24 @@ export interface LocalBundle {
   size: number;             // bytes
   device: string;           // from the {bundle}.meta.json sidecar, "" if missing
   sessionName: string;      // from the {bundle}.meta.json sidecar, "" if missing
+  tag: string;
+  taggedAt: string;
+  parent: string;
+  diverged: boolean;
 }
 
 /** Read the optional metadata sidecar written next to a bundle by newer CLIs. */
-function readMeta(bundlePath: string): { device: string; sessionName: string } {
+function readMeta(bundlePath: string) {
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
   try {
     const data = JSON.parse(fs.readFileSync(bundlePath + '.meta.json', 'utf8'));
     return {
-      device: typeof data?.device === 'string' ? data.device : '',
-      sessionName: typeof data?.session_name === 'string' ? data.session_name : ''
+      device: str(data?.device), sessionName: str(data?.session_name), tag: str(data?.tag),
+      taggedAt: str(data?.tagged_at), parent: str(data?.parent),
+      diverged: data?.diverged === true || ['1', 'true', 'yes'].includes(String(data?.diverged).toLowerCase())
     };
   } catch {
-    return { device: '', sessionName: '' };
+    return { device: '', sessionName: '', tag: '', taggedAt: '', parent: '', diverged: false };
   }
 }
 
@@ -123,14 +129,27 @@ export interface LocalBackup {
 }
 
 /** Read local backups from ~/.claude-sync-git/backups/<project>/<file> */
+/**
+ * Local backups of pushed/pulled bundles. Since 0.8.0 both modes write to
+ * ~/.claude-context-sync/backups; older git-mode backups live in
+ * ~/.claude-sync-git/backups and are still shown.
+ */
 export function readLocalBackups(): LocalBackup[] {
-  const backupsDir = nodePath.join(os.homedir(), '.claude-sync-git', 'backups');
   const backups: LocalBackup[] = [];
+  for (const dir of [
+    nodePath.join(os.homedir(), '.claude-context-sync', 'backups'),
+    nodePath.join(os.homedir(), '.claude-sync-git', 'backups')
+  ]) {
+    readBackupDir(dir, backups);
+  }
+  return backups;
+}
 
-  if (!fs.existsSync(backupsDir)) { return backups; }
+function readBackupDir(backupsDir: string, backups: LocalBackup[]): void {
+  if (!fs.existsSync(backupsDir)) { return; }
 
   let projects: string[];
-  try { projects = fs.readdirSync(backupsDir); } catch { return backups; }
+  try { projects = fs.readdirSync(backupsDir); } catch { return; }
 
   for (const project of projects) {
     const projectPath = nodePath.join(backupsDir, project);
@@ -158,8 +177,6 @@ export function readLocalBackups(): LocalBackup[] {
       });
     }
   }
-
-  return backups;
 }
 
 export function groupBundles(bundles: LocalBundle[]): BundleGroup[] {
@@ -182,8 +199,14 @@ export function groupBundles(bundles: LocalBundle[]): BundleGroup[] {
       timestamp: b.timestampDisplay,
       filename: b.filename,
       isLatest: i === 0,
-      device: b.device
+      device: b.device,
+      tag: b.tag,
+      taggedAt: b.taggedAt,
+      parent: b.parent,
+      diverged: b.diverged,
+      size: b.size
     }));
+    const tagged = items.filter(b => b.tag);
 
     const projectFolder = items.find(b => b.projectFolder)?.projectFolder ?? '';
     // Newest version that carries a session name (metadata sidecar)
@@ -198,6 +221,9 @@ export function groupBundles(bundles: LocalBundle[]): BundleGroup[] {
       device: items[0]?.device ?? '',
       sessionId: items[0]?.sessionId,
       totalSize: items.reduce((n, b) => n + (b.size || 0), 0),
+      taggedCount: tagged.length,
+      taggedSize: tagged.reduce((n, b) => n + (b.size || 0), 0),
+      diverged: items.some(b => b.diverged),
       latestIso: items[0]?.timestamp ?? '',
       versions
     });

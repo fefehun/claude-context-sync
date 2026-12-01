@@ -2,7 +2,7 @@
   "name": "claude-context-sync",
   "displayName": "Claude Context Sync (fefehun)",
   "description": "Sync Claude Code sessions between machines via a self-hosted server or Git — with device and session names",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "publisher": "fefehun",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -156,6 +156,26 @@
         "icon": "$(folder)"
       },
       {
+        "command": "claudeContextSync.tagVersion",
+        "title": "Claude Sync: Tag & Keep…",
+        "icon": "$(pinned)"
+      },
+      {
+        "command": "claudeContextSync.untagVersion",
+        "title": "Claude Sync: Remove Tag",
+        "icon": "$(pin)"
+      },
+      {
+        "command": "claudeContextSync.pullAsCopy",
+        "title": "Claude Sync: Pull as Copy",
+        "icon": "$(files)"
+      },
+      {
+        "command": "claudeContextSync.pushWithTag",
+        "title": "Claude Sync: Push with Tag…",
+        "icon": "$(tag)"
+      },
+      {
         "command": "claudeContextSync.deleteRemoteSession",
         "title": "Claude Sync: Delete Session from Server/Repo",
         "icon": "$(trash)"
@@ -291,7 +311,7 @@
         },
         {
           "command": "claudeContextSync.pull",
-          "when": "viewItem == remoteSession || viewItem == remoteVersion",
+          "when": "viewItem == remoteSession || viewItem =~ /^remoteVersion/",
           "group": "inline"
         },
         {
@@ -301,8 +321,28 @@
         },
         {
           "command": "claudeContextSync.deleteRemoteVersion",
-          "when": "viewItem == remoteVersion",
+          "when": "viewItem =~ /^remoteVersion/",
           "group": "inline"
+        },
+        {
+          "command": "claudeContextSync.pushWithTag",
+          "when": "viewItem == session",
+          "group": "1_push@1"
+        },
+        {
+          "command": "claudeContextSync.tagVersion",
+          "when": "viewItem == remoteSession || viewItem =~ /^remoteVersion/",
+          "group": "1_tag@1"
+        },
+        {
+          "command": "claudeContextSync.untagVersion",
+          "when": "viewItem == remoteVersionTagged",
+          "group": "1_tag@2"
+        },
+        {
+          "command": "claudeContextSync.pullAsCopy",
+          "when": "viewItem == remoteSession || viewItem =~ /^remoteVersion/",
+          "group": "2_pull@1"
         },
         {
           "command": "claudeContextSync.restoreBackup",

@@ -50,7 +50,7 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     if (this.filter) {
       const f = this.filter;
       list = list.filter(g => [g.sessionName, g.firstPrompt, g.device, g.projectFolder, g.sessionId,
-        g.sessionPrefix, g.username].some(v => (v || '').toLowerCase().includes(f)));
+        g.sessionPrefix, g.username, ...g.versions.map(v => v.tag)].some(v => (v || '').toLowerCase().includes(f)));
     }
     const name = (g: BundleGroup) => (g.sessionName || g.firstPrompt || g.sessionPrefix).toLowerCase();
     const sorted = [...list];
@@ -65,24 +65,12 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   }
 
   /**
-   * Load bundles from local filesystem only (no git pull). Called on activation.
-   * In server mode there is no local copy, so this lists from the server instead.
+   * Called on activation / window focus. Since 0.8.0 both modes load fresh
+   * data (git mode fetches the repo first instead of showing a stale clone).
    */
   loadLocal(): void {
     this.lastError = '';
-    if (getServerUrl()) {
-      this.refresh();
-      return;
-    }
-    try {
-      const bundles = readLocalBundles();
-      this.groups = groupBundles(bundles);
-    } catch {
-      this.groups = [];
-    }
-    this.loading = false;
-    this.loaded = true;
-    this._onDidChangeTreeData.fire();
+    this.refresh();
   }
 
   /** Pull from remote then reload. Called when user clicks refresh. */

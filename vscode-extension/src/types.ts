@@ -18,6 +18,11 @@ export interface BundleVersion {
   filename: string;
   isLatest: boolean;
   device?: string;      // device the version was pushed from (metadata, may be empty)
+  tag?: string;         // tag text (tag = keep), '' if none
+  taggedAt?: string;
+  parent?: string;      // filename of the version this one was based on
+  diverged?: boolean;   // pushed while another device had pushed a newer version
+  size?: number;        // bytes
 }
 
 export interface BundleGroup {
@@ -32,6 +37,9 @@ export interface BundleGroup {
   sessionId?: string;   // full session UUID when known
   totalSize?: number;   // bytes, all versions (for sorting)
   latestIso?: string;   // ISO time of the newest version (for sorting)
+  taggedCount?: number; // versions with a tag (kept)
+  taggedSize?: number;  // bytes of tagged versions
+  diverged?: boolean;   // any version diverged
 }
 
 export interface DeviceEntry {

@@ -101,3 +101,39 @@ test('local refresh keeps the list and coalesces', async () => {
   assert.notStrictEqual((p.getChildren() as any[])[0].label, 'Loading...');
   assert.strictEqual(calls, 2);
 });
+
+const TAGGED = [
+  { project: 'p', filename: 'dddddddd_20260101-000001.bundle.gz', size: 2 * 1048576, modified: '2026-01-02T00:00:00',
+    session_prefix: 'dddddddd', device: 'devB', session_name: 'Handoff', tag: '', parent: 'dddddddd_20260101-000000.bundle.gz', diverged: true },
+  { project: 'p', filename: 'dddddddd_20260101-000000.bundle.gz', size: 1048576, modified: '2026-01-01T00:00:00',
+    session_prefix: 'dddddddd', device: 'devA', tag: 'start of B' }
+];
+
+test('tagged / diverged versions: labels, context, hover', () => {
+  const g = groupServerBundles(TAGGED)[0];
+  assert.strictEqual(g.taggedCount, 1);
+  assert.strictEqual(g.taggedSize, 1048576);
+  const session = new RemoteSessionNode(g);
+  assert.ok(String(session.description).includes('1 tagged') && String(session.description).includes('⑂'));
+  assert.ok((session.tooltip as any).value.includes('**Tagged versions:** 1 \\(1\\.0 MB\\)'));
+  const { RemoteVersionNode } = require('../tree/treeNodes');
+  const latest = new RemoteVersionNode(g.versions[0], 'dddddddd');
+  const tagged = new RemoteVersionNode(g.versions[1], 'dddddddd');
+  assert.ok(String(latest.label).includes('⑂') && latest.contextValue === 'remoteVersion');
+  assert.ok(/\*\*Based on:\*\* dddddddd\\_20260101\\-000000/.test((latest.tooltip as any).value));
+  assert.ok(String(tagged.label).startsWith('📌 [b]') && String(tagged.label).includes('— start of B'));
+  assert.strictEqual(tagged.contextValue, 'remoteVersionTagged');
+  assert.ok((tagged.tooltip as any).value.includes('**Tag:** start of B \\(kept\\)'));
+});
+
+test('filter matches tags', () => {
+  settings['serverUrl'] = 'http://x';
+  const p = new RemoteTreeProvider({} as any);
+  (p as any).groups = groupServerBundles([...TAGGED, ...BUNDLES]);
+  (p as any).loaded = true;
+  p.setFilter('start of');
+  const sessions: string[] = [];
+  for (const pr of p.getChildren() as any[]) { for (const s of p.getChildren(pr) as any[]) { sessions.push(s.group.sessionPrefix); } }
+  assert.deepStrictEqual(sessions, ['dddddddd']);
+  settings['serverUrl'] = '';
+});

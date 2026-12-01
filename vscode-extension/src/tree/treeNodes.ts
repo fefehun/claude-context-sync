@@ -129,8 +129,12 @@ export class RemoteSessionNode extends vscode.TreeItem {
     this.group = group;
     this.id = `remote:session:${idScope}:${group.projectFolder}:${group.sessionPrefix}`;
     const when = group.versions[0]?.timestamp ?? '';
-    this.description = `${group.sessionPrefix} · ${when}`;
+    const tagged = group.taggedCount ? ` · ${group.taggedCount} tagged` : '';
+    this.description = `${group.sessionPrefix} · ${when}${tagged}${group.diverged ? ' · ⑂' : ''}`;
     const extra: [string, string][] = [['Versions', String(group.versions.length)]];
+    if (group.taggedCount) {
+      extra.push(['Tagged versions', `${group.taggedCount} (${formatSize(group.taggedSize)})`]);
+    }
     if (group.username) { extra.push(['User', group.username]); }
     this.tooltip = sessionTooltip({
       sessionName: name,
@@ -171,20 +175,38 @@ export class MessageNode extends vscode.TreeItem {
   }
 }
 
+export function formatSize(bytes?: number): string {
+  if (!bytes) { return '0 MB'; }
+  return bytes >= 1024 * 1024 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
 export class RemoteVersionNode extends vscode.TreeItem {
   readonly version: BundleVersion;
   readonly sessionPrefix: string;
 
   constructor(version: BundleVersion, sessionPrefix: string) {
-    const label = `[${version.letter}] ${version.timestamp}${version.isLatest ? '  ← latest' : ''}`;
+    // "📌 [b] 02/12/2026 09:15 — working login", "⑂" for parallel branches
+    const pin = version.tag ? '📌 ' : '';
+    const fork = version.diverged ? ' ⑂' : '';
+    const tag = version.tag ? ` — ${version.tag}` : '';
+    const label = `${pin}[${version.letter}] ${version.timestamp}${tag}${fork}${version.isLatest ? '  ← latest' : ''}`;
     super(label, vscode.TreeItemCollapsibleState.None);
     this.id = `remote:version:${version.filename}`;
     this.version = version;
     this.sessionPrefix = sessionPrefix;
-    this.description = version.device ? `${version.device} · ${version.filename}` : version.filename;
-    this.tooltip = version.device ? `${version.filename}\nDevice: ${version.device}` : version.filename;
-    this.iconPath = new vscode.ThemeIcon('history');
-    this.contextValue = 'remoteVersion';
+    this.description = [version.device, formatSize(version.size)].filter(Boolean).join(' · ');
+    const rows: [string, string][] = [];
+    if (version.tag) { rows.push(['Tag', `${version.tag} (kept)`]); }
+    rows.push(['Device', version.device || '(unknown device)'], ['Modified', version.timestamp],
+      ['Size', formatSize(version.size)]);
+    if (version.parent) { rows.push(['Based on', version.parent]); }
+    if (version.diverged) { rows.push(['⑂ Parallel branch', 'another device had pushed a newer version']); }
+    rows.push(['File', version.filename]);
+    const md = new vscode.MarkdownString();
+    md.appendMarkdown(rows.map(([k, v]) => `**${k}:** ${escapeMd(v)}`).join('  \n'));
+    this.tooltip = md;
+    this.iconPath = new vscode.ThemeIcon(version.tag ? 'pinned' : 'history');
+    this.contextValue = version.tag ? 'remoteVersionTagged' : 'remoteVersion';
   }
 }
 

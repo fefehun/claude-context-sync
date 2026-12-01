@@ -20,6 +20,10 @@ export interface ServerBundle {
   session_name?: string;
   device?: string;
   username?: string;
+  tag?: string;
+  tagged_at?: string;
+  parent?: string;
+  diverged?: boolean;
 }
 
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -77,8 +81,14 @@ export function groupServerBundles(bundles: ServerBundle[]): BundleGroup[] {
       timestamp: formatModified(b.modified),
       filename: b.filename,
       isLatest: i === 0,
-      device: b.device || ''
+      device: b.device || '',
+      tag: b.tag || '',
+      taggedAt: b.tagged_at || '',
+      parent: b.parent || '',
+      diverged: !!b.diverged,
+      size: b.size || 0
     }));
+    const tagged = items.filter(b => b.tag);
     // Newest version that carries a name wins
     const name = items.find(b => b.session_name)?.session_name ?? '';
     entries.push({
@@ -93,6 +103,9 @@ export function groupServerBundles(bundles: ServerBundle[]): BundleGroup[] {
         username: items[0].username,
         sessionId: items[0].session_id || undefined,
         totalSize: items.reduce((n, b) => n + (b.size || 0), 0),
+        taggedCount: tagged.length,
+        taggedSize: tagged.reduce((n, b) => n + (b.size || 0), 0),
+        diverged: items.some(b => !!b.diverged),
         latestIso: items[0].modified || '',
         versions
       }

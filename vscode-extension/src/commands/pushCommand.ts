@@ -175,7 +175,34 @@ export function registerPushCommand(
 
       if (!sessionId) { return; }
 
-      const args = ['sync-push', '--session', sessionId, '--compress'];
+      await pushOne(sessionId);
+    }),
+    vscode.commands.registerCommand('claudeContextSync.pushWithTag', async (node?: SessionNode) => {
+      if (!(node instanceof SessionNode)) { return; }
+      const tag = await vscode.window.showInputBox({
+        title: `Claude Sync: Push ${node.sessionId.slice(0, 8)} with a tag`,
+        prompt: 'The pushed version is tagged and kept forever (never deleted automatically)',
+        placeHolder: 'e.g. working login, before refactor',
+        validateInput: t => (t.trim() ? undefined : 'Enter a tag')
+      });
+      if (!tag) { return; }
+      await pushOne(node.sessionId, tag.trim());
+    }),
+    vscode.commands.registerCommand('claudeContextSync.pushAll', () =>
+      pushMany(runner, localTree, statusBar, outputChannel)),
+    vscode.commands.registerCommand('claudeContextSync.pushProject', (node?: ProjectNode) => {
+      if (!(node instanceof ProjectNode)) {
+        return pushMany(runner, localTree, statusBar, outputChannel);
+      }
+      return pushMany(runner, localTree, statusBar, outputChannel, node.projectDir, node.label?.toString());
+    })
+  );
+
+  /** Push one session; warns (modal) if another device pushed a newer version meanwhile. */
+  async function pushOne(sessionId: string, tag?: string, allowDiverged = false): Promise<void> {
+      const args = ['sync-push', '--session', sessionId, '--compress',
+        allowDiverged ? '--allow-diverged' : '--check-divergence'];
+      if (tag) { args.push('--tag', tag); }
       if (isEncryptionEnabled()) { args.push('--encrypt'); }
       if (isIncludeSubagents()) { args.push('--with-subagents'); }
 
@@ -200,10 +227,39 @@ export function registerPushCommand(
           });
         });
 
+        if (result.exitCode === 4) {
+          // Diverged: another device pushed a newer version since this machine last synced
+          statusBar.setState('idle', 'Push not done (diverged)');
+          const latest = (result.stderr.match(/latest: (\S+) \[([^\]]*)\]/) || []);
+          const who = latest[2] && latest[2] !== '?' ? latest[2] : 'another device';
+          const PUSH = 'Push anyway';
+          const COPY = 'Pull theirs as copy first';
+          const answer = await vscode.window.showWarningMessage(
+            `Claude Sync: Since you last synced this session, ${who} pushed a newer version. ` +
+            'Pushing now creates two parallel versions (⑂) — neither contains the other one\'s work.',
+            { modal: true }, PUSH, COPY);
+          if (answer === PUSH) { return pushOne(sessionId, tag, true); }
+          if (answer === COPY && latest[1]) {
+            const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+            const pullArgs = ['sync-pull', sessionId.slice(0, 8), '--bundle-file', latest[1], '--as-copy',
+              '--copy-label', who];
+            if (folder) { pullArgs.push('--project-path', folder); }
+            const r = await runner.run(pullArgs, { timeoutMs: 30 * 60_000 });
+            if (r.exitCode === 0) {
+              vscode.window.showInformationMessage(`Claude Sync: ${who}'s version was imported as a new session next to yours.`);
+            } else {
+              vscode.window.showErrorMessage(`Claude Sync: Pull as copy failed — ${(r.stderr || r.stdout).trim().split('\n').pop()}`);
+            }
+            localTree.refresh();
+          }
+          return;
+        }
         if (result.exitCode === 0) {
           statusBar.setState('success', 'Session pushed successfully');
-          vscode.window.showInformationMessage('Claude Sync: Session pushed successfully.');
+          vscode.window.showInformationMessage(
+            `Claude Sync: Session pushed${tag ? ` and tagged 📌 ${tag}` : ''}${allowDiverged ? ' (parallel version ⑂)' : ''}.`);
           localTree.refresh();
+          vscode.commands.executeCommand('claudeContextSync.refreshRemote');
         } else {
           const errMsg = lastLine || result.stderr.split('\n').filter(Boolean).pop() || 'Unknown error';
           statusBar.setState('error', errMsg);
@@ -218,14 +274,5 @@ export function registerPushCommand(
         statusBar.setState('error', msg);
         vscode.window.showErrorMessage(`Claude Sync: Push error — ${msg}`);
       }
-    }),
-    vscode.commands.registerCommand('claudeContextSync.pushAll', () =>
-      pushMany(runner, localTree, statusBar, outputChannel)),
-    vscode.commands.registerCommand('claudeContextSync.pushProject', (node?: ProjectNode) => {
-      if (!(node instanceof ProjectNode)) {
-        return pushMany(runner, localTree, statusBar, outputChannel);
-      }
-      return pushMany(runner, localTree, statusBar, outputChannel, node.projectDir, node.label?.toString());
-    })
-  );
+  }
 }

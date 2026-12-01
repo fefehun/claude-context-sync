@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { CliRunner } from '../cli/cliRunner';
 import { RemoteTreeProvider, RemoteSort } from '../tree/remoteTreeProvider';
-import { RemoteSessionNode, RemoteVersionNode } from '../tree/treeNodes';
+import { RemoteSessionNode, RemoteVersionNode, formatSize } from '../tree/treeNodes';
 import { getServerUrl } from '../config/settings';
 
 /**
@@ -55,6 +55,66 @@ export function registerRemoteCommands(
       if (answer !== 'Delete version') { return; }
       await runDelete(['sync-delete', node.sessionPrefix, '--bundle-file', node.version.filename, '--yes'],
         `version ${node.version.timestamp}`);
+    }),
+
+    vscode.commands.registerCommand('claudeContextSync.tagVersion', async (node?: RemoteVersionNode | RemoteSessionNode) => {
+      // On a session row: tag its latest version
+      const target = node instanceof RemoteVersionNode
+        ? { prefix: node.sessionPrefix, v: node.version }
+        : node instanceof RemoteSessionNode ? { prefix: node.group.sessionPrefix, v: node.group.versions[0] } : undefined;
+      if (!target?.v) { return; }
+      const tag = await vscode.window.showInputBox({
+        title: `Claude Sync: Tag & keep version ${target.v.timestamp} (${formatSize(target.v.size)})`,
+        prompt: 'Tagged versions are kept forever (never deleted automatically). Size: ' + formatSize(target.v.size),
+        value: target.v.tag || '',
+        placeHolder: 'e.g. start of laptop, working login',
+        validateInput: t => (t.trim() ? undefined : 'Enter a tag')
+      });
+      if (!tag) { return; }
+      const r = await runner.run(['sync-tag', target.prefix, '--bundle-file', target.v.filename, '--tag', tag.trim()],
+        { timeoutMs: 2 * 60_000 });
+      if (r.exitCode === 0) {
+        vscode.window.showInformationMessage(`Claude Sync: Tagged and kept — 📌 ${tag.trim()} (${formatSize(target.v.size)}).`);
+      } else {
+        vscode.window.showErrorMessage(`Claude Sync: Tagging failed — ${(r.stderr || r.stdout).trim().split('\n').pop()}`);
+      }
+      remoteTree.refresh();
+    }),
+
+    vscode.commands.registerCommand('claudeContextSync.untagVersion', async (node?: RemoteVersionNode) => {
+      if (!(node instanceof RemoteVersionNode) || !node.version.tag) { return; }
+      const answer = await vscode.window.showWarningMessage(
+        `Remove the tag "${node.version.tag}"? On the server the version then falls under normal retention ` +
+        '(only the newest untagged versions are kept) and may be deleted.',
+        { modal: true }, 'Remove tag');
+      if (answer !== 'Remove tag') { return; }
+      const r = await runner.run(['sync-tag', node.sessionPrefix, '--bundle-file', node.version.filename, '--untag'],
+        { timeoutMs: 2 * 60_000 });
+      if (r.exitCode !== 0) {
+        vscode.window.showErrorMessage(`Claude Sync: Could not remove the tag — ${(r.stderr || r.stdout).trim().split('\n').pop()}`);
+      }
+      remoteTree.refresh();
+    }),
+
+    vscode.commands.registerCommand('claudeContextSync.pullAsCopy', async (node?: RemoteVersionNode | RemoteSessionNode) => {
+      const target = node instanceof RemoteVersionNode
+        ? { prefix: node.sessionPrefix, v: node.version }
+        : node instanceof RemoteSessionNode ? { prefix: node.group.sessionPrefix, v: node.group.versions[0] } : undefined;
+      if (!target?.v) { return; }
+      const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      const args = ['sync-pull', target.prefix, '--bundle-file', target.v.filename, '--as-copy',
+        '--copy-label', target.v.tag || target.v.device || 'remote'];
+      if (folder) { args.push('--project-path', folder); }
+      const r = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: 'Claude Sync: Pulling as a copy...' },
+        () => runner.run(args, { timeoutMs: 30 * 60_000 }));
+      if (r.exitCode === 0) {
+        vscode.window.showInformationMessage(
+          `Claude Sync: Imported as a new session (copy of ${target.v.timestamp}${target.v.tag ? ' — ' + target.v.tag : ''}). Your existing sessions were not touched.`);
+      } else {
+        vscode.window.showErrorMessage(`Claude Sync: Pull as copy failed — ${(r.stderr || r.stdout).trim().split('\n').pop()}`);
+      }
+      vscode.commands.executeCommand('claudeContextSync.refreshLocal');
     }),
 
     vscode.commands.registerCommand('claudeContextSync.filterRemote', async () => {
