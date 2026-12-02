@@ -1160,7 +1160,7 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 - [x] VSCode extension warns on project mismatch when pulling a remote session
 - [x] Linux and macOS binaries built via GitHub Actions and bundled in the extension
 
-### v0.6.0 (current)
+### v0.6.0
 - [x] File watcher daemon (`watch --daemon` / `--stop` / `--status` / `--debounce`)
 - [x] Central server mode — FastAPI server with push/pull/list/delete, token auth, admin dashboard
 - [x] `server-url` command — configure HTTP backend; Git is used when no server URL is set
@@ -1218,6 +1218,30 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 - [x] Fix: `sync-list`, the Git pull picker and `sync-pull --all` crashed when the repo contained bundles
 
 ---
+
+### Planned / ideas (not scheduled)
+Possible future work, in no particular order. Nothing here is promised; each item is discussed before it is implemented.
+
+**Performance**
+- [ ] Incremental upload: push only the lines added since the last push instead of the whole session (biggest gain for GB-sized sessions)
+- [ ] Streamed encryption: `--encrypt` still handles the whole bundle in memory; make it streaming like export / import / upload
+
+**Security (server)**
+- [ ] Rotate the admin token
+- [ ] Per-device tokens (revoke one machine without touching the others)
+- [ ] HTTPS in front of the server (reverse proxy example) and CSRF protection for the admin dashboard
+- [ ] Encryption enabled by default / end-to-end encryption guidance
+
+**Extension**
+- [ ] Windows and macOS builds of the fork's VSIX (only Linux is built now)
+- [ ] Text search in the Local Sessions panel (Remote has one; Local has the predefined filters only)
+- [ ] UI for sharing sessions between users (`share` / `inbox` are CLI and dashboard only)
+
+**Collaboration (server-side work)**
+- [ ] Shared team / project workspaces: several users working on the same session line, with per-user permissions (today sharing hands over a copy; real shared use needs one common user/token)
+
+**Project**
+- [ ] Offer the fork's changes upstream as a pull request
 
 ## Running the tests
 
