@@ -55,6 +55,14 @@ export function parseListOutput(text: string): SessionEntry[] {
       current.created = trimmed.replace('Created:', '').trim();
     } else if (trimmed.startsWith('Modified:')) {
       current.modified = trimmed.replace('Modified:', '').trim();
+    } else if (trimmed.startsWith('Size:')) {
+      current.sizeBytes = parseInt(trimmed.replace('Size:', '').trim(), 10) || 0;
+    } else if (trimmed.startsWith('Sync:')) {
+      // "Sync: <never|unchanged|changed> | <filename> | <synced_at>"
+      const [state, file, at] = trimmed.replace('Sync:', '').split('|').map(x => x.trim());
+      if (state === 'never' || state === 'unchanged' || state === 'changed') { current.syncState = state; }
+      current.syncedFile = file || '';
+      current.syncedAt = at || '';
     } else if (trimmed.startsWith('Project:')) {
       current.projectDir = trimmed.replace('Project:', '').trim();
     }

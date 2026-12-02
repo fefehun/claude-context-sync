@@ -20,6 +20,11 @@ function getWorkspacePath(): string | undefined {
  * "/Users/alice/projetos/my-app" → "my-app"
  * "C:\\Users\\fsf\\Documents\\projetos\\cadeeu" → "cadeeu"
  */
+/** "save local first" uploaded a version: the remote list changed too. */
+function savedLocalFirst(stdout: string): boolean {
+  return /Saved your local state first/.test(stdout);
+}
+
 function lastSegment(p: string): string {
   return path.basename(p);
 }
@@ -280,6 +285,9 @@ export function registerPullCommand(
 
         if (success) {
           statusBar.setState('success', 'Session pulled successfully');
+          // new/updated local session + this machine's sync state changed (0.8.4)
+          vscode.commands.executeCommand('claudeContextSync.refreshLocal');
+          if (savedLocalFirst(result.stdout)) { remoteTree.refresh(); }
           const saved = /Saved your local state first: (\S+) \(tag: ([^)]*)\)/.exec(result.stdout);
           const already = /local state is already on the remote as (\S+)/.exec(result.stdout);
           if (saved) {

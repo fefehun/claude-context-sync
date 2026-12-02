@@ -205,6 +205,14 @@ def list(project, limit):
 
         sessions = sessions[:limit]
 
+        # Sync state against the configured remote (local data only, no network)
+        from .sync_core import get_backend, local_sync_status, load_state
+        try:
+            _backend = get_backend()
+        except Exception:
+            _backend = None
+        _state = load_state()
+
         click.echo(f"\nFound {len(sessions)} session(s):\n")
 
         for session in sessions:
@@ -232,6 +240,14 @@ def list(project, limit):
                 click.echo(f"  Project name: {session['projectName']}")
             if session.get('_configGroup'):
                 click.echo(f"  Config: {session['_configGroup']}")
+            if session.get('_projectPath'):
+                _pdir = Path(session['_projectPath'])
+                try:
+                    click.echo(f"  Size: {(_pdir / f'{session_id}.jsonl').stat().st_size}")
+                except OSError:
+                    pass
+                _st = local_sync_status(_backend, session_id, _pdir, _state)
+                click.echo(f"  Sync: {_st['state']} | {_st['filename']} | {_st['synced_at']}")
             click.echo()
 
         if len(sessions) >= limit:

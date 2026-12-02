@@ -3,6 +3,7 @@ import * as os from 'os';
 import { getDeviceName } from '../config/settings';
 import { SessionEntry, BundleGroup, BundleVersion } from '../types';
 import { LocalBackup } from '../cli/bundleReader';
+import { StatusInfo, STATUS_ICON, STATUS_TEXT } from './syncStatus';
 import { decodeProjectDir, formatDate } from '../cli/outputParser';
 
 // ─────────────────────────────────────────────
@@ -14,12 +15,12 @@ export class ConfigGroupNode extends vscode.TreeItem {
   readonly sessions: SessionEntry[];
   readonly group: string;
 
-  constructor(group: string, sessions: SessionEntry[]) {
+  constructor(group: string, sessions: SessionEntry[], extra: string = '') {
     super(group || '(config dir)', vscode.TreeItemCollapsibleState.Expanded);
     this.id = `local:config:${group}`;
     this.group = group;
     this.sessions = sessions;
-    this.description = `${sessions.length} session${sessions.length !== 1 ? 's' : ''}`;
+    this.description = `${sessions.length} session${sessions.length !== 1 ? 's' : ''}${extra}`;
     this.tooltip = `Claude config dir: ${group}`;
     this.iconPath = new vscode.ThemeIcon('account');
     this.contextValue = 'configGroup';
@@ -30,13 +31,13 @@ export class ProjectNode extends vscode.TreeItem {
   readonly sessions: SessionEntry[];
   readonly projectDir: string;
 
-  constructor(projectDir: string, sessions: SessionEntry[]) {
+  constructor(projectDir: string, sessions: SessionEntry[], extra: string = '') {
     const label = sessions.find(s => s.projectName)?.projectName || decodeProjectDir(projectDir);
     super(label, vscode.TreeItemCollapsibleState.Expanded);
     this.id = `local:project:${sessions[0]?.configGroup ?? ''}:${projectDir}`;
     this.projectDir = projectDir;
     this.sessions = sessions;
-    this.description = `${sessions.length} session${sessions.length !== 1 ? 's' : ''}`;
+    this.description = `${sessions.length} session${sessions.length !== 1 ? 's' : ''}${extra}`;
     this.iconPath = new vscode.ThemeIcon('folder');
     this.contextValue = 'project';
     this.tooltip = projectDir;
@@ -56,7 +57,9 @@ export class SessionNode extends vscode.TreeItem {
   readonly sessionId: string;
   readonly entry: SessionEntry;
 
-  constructor(entry: SessionEntry, hasBackups: boolean = false) {
+  readonly status?: StatusInfo;
+
+  constructor(entry: SessionEntry, hasBackups: boolean = false, status?: StatusInfo) {
     const shortId = entry.sessionId.slice(0, 8);
     const collapsible = hasBackups
       ? vscode.TreeItemCollapsibleState.Collapsed
@@ -67,13 +70,22 @@ export class SessionNode extends vscode.TreeItem {
     this.sessionId = entry.sessionId;
     this.entry = entry;
     this.id = `local:session:${entry.sessionId}`;
-    this.description = formatDate(entry.modified);
+    this.status = status;
+    // "🟠 changed · 02/12/2026" ; up to date: only the icon
+    const st = status ? (status.status === 'uptodate'
+      ? `${STATUS_ICON.uptodate} ` : `${STATUS_ICON[status.status]} ${STATUS_TEXT[status.status]} · `) : '';
+    this.description = st + formatDate(entry.modified);
+    const extra: [string, string][] = [['Messages', String(entry.messageCount)]];
+    if (entry.sizeBytes) { extra.push(['Size', formatSize(entry.sizeBytes)]); }
+    if (status) {
+      extra.push(['Sync status', `${STATUS_ICON[status.status]} ${STATUS_TEXT[status.status]} — ${status.detail}`]);
+    }
     this.tooltip = sessionTooltip({
       sessionName: name,
       project: entry.projectName || decodeProjectDir(entry.projectDir),
       sessionId: entry.sessionId,
       modified: formatDateTime(entry.modified),
-      extra: [['Messages', String(entry.messageCount)]]
+      extra
     });
     this.iconPath = new vscode.ThemeIcon('comment-discussion');
     this.contextValue = 'session';

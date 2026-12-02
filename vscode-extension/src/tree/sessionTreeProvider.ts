@@ -2,9 +2,13 @@ import * as vscode from 'vscode';
 import { CliRunner } from '../cli/cliRunner';
 import { parseListOutput } from '../cli/outputParser';
 import { readLocalBackups, LocalBackup } from '../cli/bundleReader';
-import { SessionEntry } from '../types';
-import { ConfigGroupNode, MessageNode, ProjectNode, SessionNode, BackupProjectNode, BackupNode, TreeNode } from './treeNodes';
-import { getListTimeoutMs } from '../config/settings';
+import { BundleGroup, SessionEntry } from '../types';
+import { ConfigGroupNode, MessageNode, ProjectNode, SessionNode, BackupProjectNode, BackupNode, TreeNode, localDeviceName } from './treeNodes';
+import { getLargeSessionBytes, getListTimeoutMs } from '../config/settings';
+import { computeStatus, LocalPreset, LOCAL_PRESETS, matchesLocalPreset, remoteLookup, RemoteLookup, StatusInfo, SyncStatus } from './syncStatus';
+
+/** What the Remote panel currently knows (undefined groups = remote not available). */
+export type RemoteSource = () => BundleGroup[] | undefined;
 
 export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   private _onDidChangeTreeData = new vscode.EventEmitter<TreeNode | undefined | void>();
@@ -18,8 +22,82 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   private inFlight = false;
   private lastError = '';
   private lastFinished = 0;   // Date.now() when the last listing finished
+  private preset: LocalPreset = 'all';
+  private remoteSource: RemoteSource = () => undefined;
+  private statusCache = new Map<string, StatusInfo>();
+  private _onDidLoad = new vscode.EventEmitter<void>();
+  /** Fired after a listing finished (the Remote panel uses it for its filters). */
+  readonly onDidLoad = this._onDidLoad.event;
 
   constructor(private runner: CliRunner) {}
+
+  /** Where the sync status gets the remote versions from (the Remote panel). */
+  setRemoteSource(source: RemoteSource): void {
+    this.remoteSource = source;
+    this.remoteChanged();
+  }
+
+  /** The Remote list changed: recompute the statuses. */
+  remoteChanged(): void {
+    this.statusCache.clear();
+    this.lookupFor = undefined;
+    this._onDidChangeTreeData.fire();
+  }
+
+  setPreset(preset: LocalPreset): void {
+    this.preset = preset;
+    this._onDidChangeTreeData.fire();
+  }
+
+  getPreset(): LocalPreset {
+    return this.preset;
+  }
+
+  isLoaded(): boolean {
+    return this.loaded && !this.lastError;
+  }
+
+  getSessions(): SessionEntry[] {
+    return this.sessions;
+  }
+
+  /** Sync status of a local session (cached until the local or remote list changes). */
+  statusOf(entry: SessionEntry): StatusInfo {
+    let st = this.statusCache.get(entry.sessionId);
+    if (!st) {
+      if (this.lookupFor === undefined) {
+        const groups = this.remoteSource();
+        this.lookupFor = groups ? remoteLookup(groups) : null;
+      }
+      st = computeStatus(entry, this.lookupFor ?? undefined, localDeviceName());
+      this.statusCache.set(entry.sessionId, st);
+    }
+    return st;
+  }
+  private lookupFor: RemoteLookup | null | undefined = undefined;
+
+  /** Status counts of sessions, e.g. for the Push All confirmation. */
+  statusesOf(sessions: SessionEntry[]): SyncStatus[] {
+    return sessions.map(s => this.statusOf(s).status);
+  }
+
+  private filtered(source: SessionEntry[]): SessionEntry[] {
+    if (this.preset === 'all') { return source; }
+    const ctx = {
+      status: (e: SessionEntry) => this.statusOf(e).status,
+      largeBytes: getLargeSessionBytes(),
+      now: Date.now(),
+      workspacePath: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath
+    };
+    return source.filter(e => matchesLocalPreset(e, this.preset, ctx));
+  }
+
+  /** " · 2 to push" for project / config rows ('' if nothing to push). */
+  private countText(sessions: SessionEntry[]): string {
+    const n = sessions.filter(s => { const st = this.statusOf(s).status; return st === 'never' || st === 'changed'; }).length;
+    const d = sessions.filter(s => { const st = this.statusOf(s).status; return st === 'diverged' || st === 'remoteNewer'; }).length;
+    return (n ? ` · ${n} to push` : '') + (d ? ` · ${d} newer on remote` : '');
+  }
 
   /**
    * Reload the session list. The current list stays visible while loading
@@ -85,7 +163,10 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       list.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
     }
 
+    this.statusCache.clear();
+    this.lookupFor = undefined;
     this._onDidChangeTreeData.fire();
+    this._onDidLoad.fire();
   }
 
   getTreeItem(element: TreeNode): vscode.TreeItem {
@@ -102,11 +183,21 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
         return [new MessageNode(this.lastError, 'error', this.lastError,
           { command: 'claudeContextSync.refreshLocal', title: 'Retry' })];
       }
+      const visible = this.filtered(this.sessions);
+      if (!visible.length && this.sessions.length && this.preset !== 'all') {
+        const label = LOCAL_PRESETS.find(p => p.value === this.preset)?.label ?? this.preset;
+        return [new MessageNode(`No sessions match the filter "${label}"`, 'filter',
+          'Clear the filter with the button in the panel title',
+          { command: 'claudeContextSync.clearLocalPreset', title: 'Clear filter' })];
+      }
       const groups = [...new Set(this.sessions.map(s => s.configGroup ?? ''))];
       if (groups.length > 1) {
-        return groups.map(g => new ConfigGroupNode(g, this.sessions.filter(s => (s.configGroup ?? '') === g)));
+        return groups
+          .map(g => visible.filter(s => (s.configGroup ?? '') === g))
+          .filter(list => list.length)
+          .map(list => new ConfigGroupNode(list[0].configGroup ?? '', list, this.countText(list)));
       }
-      return this.buildProjectNodes(this.sessions);
+      return this.buildProjectNodes(visible);
     }
 
     if (element instanceof ConfigGroupNode) {
@@ -117,7 +208,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       return element.sessions.map(s => {
         const prefix = s.sessionId.slice(0, 8);
         const hasBackups = (this.backupsByPrefix.get(prefix) ?? []).length > 0;
-        return new SessionNode(s, hasBackups);
+        return new SessionNode(s, hasBackups, this.statusOf(s));
       });
     }
 
@@ -157,7 +248,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<TreeNode> {
 
     const nodes: ProjectNode[] = [];
     for (const [dir, sessions] of map) {
-      nodes.push(new ProjectNode(dir, sessions));
+      nodes.push(new ProjectNode(dir, sessions, this.countText(sessions)));
     }
 
     nodes.sort((a, b) => a.label!.toString().localeCompare(b.label!.toString()));

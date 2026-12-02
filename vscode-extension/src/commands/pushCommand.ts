@@ -10,6 +10,7 @@ import { withCliProgress } from '../ui/progressReporter';
 import { getServerUrl, getDefaultRepo, getTransferTimeoutMs, isEncryptionEnabled, isIncludeSubagents } from '../config/settings';
 import { configGroups } from '../config/claudeDirs';
 import { SessionIndexEntry } from '../types';
+import { statusSummary } from '../tree/syncStatus';
 
 function getWorkspacePath(): string | undefined {
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -76,8 +77,11 @@ async function pushMany(
 ): Promise<void> {
   const target = getServerUrl() || getDefaultRepo() || 'the configured git repository';
   const scope = projectDir ? `project "${projectLabel ?? projectDir}"` : 'ALL projects';
+  // Counts beforehand (0.8.4), e.g. "3 never pushed, 1 changed, 4 up to date"
+  const inScope = localTree.getSessions().filter(s => !projectDir || s.projectDir === projectDir);
+  const counts = inScope.length ? ` Status: ${statusSummary(localTree.statusesOf(inScope))}.` : '';
   const choice = await vscode.window.showInformationMessage(
-    `Claude Sync: Push the sessions of ${scope} to ${target}? Sessions unchanged since their last push are skipped.`,
+    `Claude Sync: Push the sessions of ${scope} to ${target}?${counts} Sessions unchanged since their last push are skipped.`,
     { modal: true },
     'Push changed sessions',
     'Push everything again'
@@ -112,8 +116,9 @@ async function pushMany(
       });
     });
 
-    // a push doesn't change local sessions: only the remote list needs a refresh
+    // the push changes the remote list and this machine's sync state (Local status)
     vscode.commands.executeCommand('claudeContextSync.refreshRemote');
+    localTree.refresh();
     if (result.exitCode === 0) {
       statusBar.setState('success', 'Sessions pushed');
       vscode.window.showInformationMessage(`Claude Sync: Push finished — ${summary || 'done'}.`);
@@ -258,6 +263,7 @@ export function registerPushCommand(
           vscode.window.showInformationMessage(
             `Claude Sync: Session pushed${tag ? ` and tagged 📌 ${tag}` : ''}${allowDiverged ? ' (parallel version ⑂)' : ''}.`);
           vscode.commands.executeCommand('claudeContextSync.refreshRemote');
+          localTree.refresh();
         } else {
           const errMsg = lastLine || result.stderr.split('\n').filter(Boolean).pop() || 'Unknown error';
           statusBar.setState('error', errMsg);

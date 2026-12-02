@@ -86,3 +86,24 @@ def test_delete_and_clear(home, server_user):
     assert r.returncode == 0 and "Deleted 1" in r.stdout and not bundles(url, tok)
     run_cli(home, "server-url", "--clear", check=True)
     assert "No server URL" in run_cli(home, "server-url").stdout
+
+
+def test_list_reports_size_and_sync_state(home, server_user):
+    """0.8.4: `list` prints Size and the sync state vs. this machine's last push/pull (no network)."""
+    import re
+    url, tok = server_user
+    f = make_session(home, "-home-u-s", SID1, [user("Status", cwd="/home/u/s", sid=SID1)])
+    connect(home, url, tok)
+
+    def sync_line():
+        out = run_cli(home, "list").stdout
+        assert f"Size: {f.stat().st_size}" in out
+        return re.search(r"Sync: (\w+) \| (\S*) \| (\S*)", out).groups()
+
+    assert sync_line()[0] == "never"
+    assert run_cli(home, "sync-push", "--session", SID1, "--compress").returncode == 0
+    state, filename, at = sync_line()
+    assert state == "unchanged" and filename == bundles(url, tok)[0]["filename"] and at
+    with open(f, "a") as fh:
+        fh.write('{"type":"user","message":{"content":"more"}}\n')
+    assert sync_line()[0] == "changed"

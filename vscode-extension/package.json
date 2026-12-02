@@ -2,7 +2,7 @@
   "name": "claude-context-sync",
   "displayName": "Claude Context Sync (fefehun)",
   "description": "Sync Claude Code sessions between machines via a self-hosted server or Git — with device and session names",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "publisher": "fefehun",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -90,6 +90,12 @@
           "default": [],
           "markdownDescription": "Claude config directories to use, e.g. `[\"/config/.claude\", \"/config/.claude-alter\"]`. If set, **only these** are used. Empty = `$CLAUDE_CONFIG_DIR`, else `~/.claude`. Directories whose `projects/` is the same real folder (symlinks) are treated as one, so sessions are listed and pushed once.",
           "scope": "machine"
+        },
+        "claudeContextSync.largeSessionMB": {
+          "type": "number",
+          "default": 100,
+          "minimum": 1,
+          "description": "Threshold of the \"Large\" filters: Local = session file size, Remote = size of the latest (gzipped) version, in MB."
         },
         "claudeContextSync.listTimeoutSeconds": {
           "type": "number",
@@ -207,6 +213,26 @@
         "icon": "$(trash)"
       },
       {
+        "command": "claudeContextSync.presetFilterLocal",
+        "title": "Claude Sync: Filter Local Sessions (predefined)…",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "claudeContextSync.clearLocalPreset",
+        "title": "Claude Sync: Clear Local Sessions Filter",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "claudeContextSync.presetFilterRemote",
+        "title": "Claude Sync: Filter Remote Bundles (predefined)…",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "claudeContextSync.clearRemotePreset",
+        "title": "Claude Sync: Clear Remote Predefined Filter",
+        "icon": "$(clear-all)"
+      },
+      {
         "command": "claudeContextSync.filterRemote",
         "title": "Claude Sync: Filter Remote Bundles",
         "icon": "$(search)"
@@ -279,6 +305,16 @@
           "group": "navigation"
         },
         {
+          "command": "claudeContextSync.presetFilterLocal",
+          "when": "view == claudeSyncLocal",
+          "group": "navigation"
+        },
+        {
+          "command": "claudeContextSync.clearLocalPreset",
+          "when": "view == claudeSyncLocal && claudeSync.localPresetActive",
+          "group": "navigation"
+        },
+        {
           "command": "claudeContextSync.refreshLocal",
           "when": "view == claudeSyncLocal",
           "group": "navigation"
@@ -296,6 +332,16 @@
         {
           "command": "claudeContextSync.groupRemoteByProject",
           "when": "view == claudeSyncRemote && claudeSync.remoteGroupBy == device",
+          "group": "navigation"
+        },
+        {
+          "command": "claudeContextSync.presetFilterRemote",
+          "when": "view == claudeSyncRemote",
+          "group": "navigation"
+        },
+        {
+          "command": "claudeContextSync.clearRemotePreset",
+          "when": "view == claudeSyncRemote && claudeSync.remotePresetActive",
           "group": "navigation"
         },
         {

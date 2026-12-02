@@ -81,6 +81,11 @@ export function getClaudeDirs(): string[] {
   return Array.isArray(v) ? v.filter(x => typeof x === 'string') : [];
 }
 
+/** Threshold of the "Large" filters, in bytes (0.8.4). */
+export function getLargeSessionBytes(): number {
+  return Math.max(1, cfg().get<number>('largeSessionMB', 100)) * 1048576;
+}
+
 export function getListTimeoutMs(): number {
   return Math.max(10, cfg().get<number>('listTimeoutSeconds', 300)) * 1000;
 }

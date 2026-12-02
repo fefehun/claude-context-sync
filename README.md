@@ -6,7 +6,7 @@
 
 **Claude Context Sync** is a CLI tool that exports and imports Claude Code sessions between devices. It solves the problem of absolute path differences between machines using a smart path-transformation system.
 
-**Current version: 0.8.3** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
+**Current version: 0.8.4** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
 
 **Features:**
 - Full session transfer: messages, file-history, and todos
@@ -53,9 +53,13 @@ The extension includes the CLI bundled inside — no Python or pip installation 
 
 ### What the extension provides
 
-- **Local Sessions panel** — browse all your Claude Code sessions grouped by project
+- **Local Sessions panel** — browse all your Claude Code sessions grouped by project, with each session's **sync status**: ⚪ never pushed, 🟠 changed since the last push, 🟢 up to date, 🔵 newer version on the remote (from another device), ⑂ diverged (changed here *and* newer on the remote), ❔ remote not reachable. The hover shows the details (size, last sync, latest remote version); project rows show e.g. "5 sessions · 2 to push"
+- **Predefined filters** (filter icon in both panel titles; the active filter is shown in the title and remembered):
+  - Local: To push, Never pushed, Changed, Up to date, Newer on remote, Active today, Large, Current project
+  - Remote: Not on this machine, Newer than local, Tagged, Diverged, From this device, From other devices, Saved before overwrite, Large (combines with the text filter)
+  - "Large" uses the `largeSessionMB` setting (default 100)
 - **Remote Bundles panel** — sessions stored on the central server or in your Git repo, labeled "device · session name"; group **by device** or by project, **filter** (name, device, project, ID) and **sort** (latest / name / size); delete a session or a single version
-- **Push / Pull buttons** — push one session, a whole project, or **Push All** (every changed session); **Push with Tag…** (right-click) tags the pushed version; pull never overwrites a local session unless you confirm: **Save my local state first, then overwrite** (recommended), **Import as copy**, or overwrite
+- **Push / Pull buttons** — push one session, a whole project, or **Push All** (every changed session; the confirmation shows the counts first, e.g. "3 never pushed, 1 changed, 4 up to date"); **Push with Tag…** (right-click) tags the pushed version; pull never overwrites a local session unless you confirm: **Save my local state first, then overwrite** (recommended), **Import as copy**, or overwrite
 - **Tags** — right-click a remote version: **Tag & Keep…**, **Remove Tag**, **Pull as Copy**; tagged versions show 📌, parallel versions ⑂
 - **Hover** — the same labeled tooltip everywhere: Session name, Device (remote only), Project, Session ID, Modified
 - **Backup history** — view and restore previous backups of any session by date
@@ -405,7 +409,7 @@ Pushing everything at once: `claude-sync sync-push --all-projects --compress` (o
 
 Automatic push: `claude-sync hooks-install` (push when a Claude session ends) or `claude-sync watch --daemon` (push after `--idle-minutes`, default 5, at most once per `--min-interval-minutes`, default 30, per session). There is **no automatic pull**: pull manually from the extension or with `claude-sync sync-pull` (`--no-overwrite` refuses if the session exists locally, `--as-copy` imports under a new session ID).
 
-VSCode extension: set `claudeContextSync.serverUrl`, `claudeContextSync.serverToken` and optionally `claudeContextSync.deviceName`, `claudeDirs`, `includeSubagents`, `autoSyncIdleMinutes`, `autoSyncMinIntervalMinutes`, `listTimeoutSeconds` (default 300), `transferTimeoutMinutes` (default 60). Changes apply immediately; clearing `serverUrl` switches back to Git mode. If a listing or transfer hits its time limit (or the CLI is killed), the extension says so (output, notification, and an error row with Retry) instead of showing an empty panel.
+VSCode extension: set `claudeContextSync.serverUrl`, `claudeContextSync.serverToken` and optionally `claudeContextSync.deviceName`, `claudeDirs`, `includeSubagents`, `autoSyncIdleMinutes`, `autoSyncMinIntervalMinutes`, `listTimeoutSeconds` (default 300), `largeSessionMB` (default 100), `transferTimeoutMinutes` (default 60). Changes apply immediately; clearing `serverUrl` switches back to Git mode. If a listing or transfer hits its time limit (or the CLI is killed), the extension says so (output, notification, and an error row with Retry) instead of showing an empty panel.
 
 **Several Claude config dirs (subscriptions):** Claude Code stores its data in `~/.claude`, or in `$CLAUDE_CONFIG_DIR`. Set `claudeContextSync.claudeDirs` (CLI: `--claude-dir DIR`, repeatable, before the command) to the dirs you use, e.g. `["/config/.claude", "/config/.claude-alter"]`:
 - if the list is set, **only** these dirs are used; if it is empty, `$CLAUDE_CONFIG_DIR` is used, else `~/.claude`;
@@ -1169,6 +1173,11 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 - [x] VSCode extension: restarts watcher daemon on activation when `autoSync` was ON
 - [x] Docker support for the central server (Dockerfile + docker-compose.yml)
 - [x] Admin web dashboard at `/admin/` with session management and sharing overview
+
+### v0.8.4 (fork, extension + CLI only)
+- [x] Sync status of every local session (never pushed / changed / up to date / newer on remote / diverged), in the row, the hover and as counts on project rows; `claude-sync list` prints `Size:` and `Sync:` (this machine's last push/pull, no network)
+- [x] Predefined filters for Local Sessions and Remote Bundles; `largeSessionMB` setting
+- [x] Push All / project push confirmation shows the status counts; Local refreshes after push and pull
 
 ### v0.8.3 (fork, extension + CLI only)
 - [x] Streamed export, import and upload of very big sessions: constant, small memory; bundle text and imported `.jsonl` byte-for-byte identical to the previous code (verified); checksum verified before the local session is touched

@@ -2,9 +2,13 @@ import * as vscode from 'vscode';
 import { CliRunner } from '../cli/cliRunner';
 import { readLocalBundles, groupBundles } from '../cli/bundleReader';
 import { fetchServerBundles, groupServerBundles } from '../cli/serverClient';
-import { getServerUrl, getServerToken } from '../config/settings';
+import { getLargeSessionBytes, getServerUrl, getServerToken } from '../config/settings';
 import { BundleGroup } from '../types';
-import { MessageNode, RemoteDeviceNode, RemoteProjectNode, RemoteSessionNode, RemoteVersionNode, TreeNode } from './treeNodes';
+import { MessageNode, RemoteDeviceNode, RemoteProjectNode, RemoteSessionNode, RemoteVersionNode, TreeNode, localDeviceName } from './treeNodes';
+import { matchesRemotePreset, RemotePreset, REMOTE_PRESETS, SyncStatus } from './syncStatus';
+
+/** Local sync status per session ID (undefined = not on this machine), or undefined if the Local list isn't loaded. */
+export type LocalSource = () => ((sessionId: string) => SyncStatus | undefined) | undefined;
 
 export type RemoteGroupBy = 'project' | 'device';
 export type RemoteSort = 'latest' | 'name' | 'size';
@@ -21,8 +25,36 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   private groupBy: RemoteGroupBy = 'project';
   private sort: RemoteSort = 'latest';
   private filter = '';
+  private preset: RemotePreset = 'all';
+  private localSource: LocalSource = () => undefined;
+  private _onDidLoad = new vscode.EventEmitter<void>();
+  /** Fired after the remote list was (re)loaded (the Local panel recomputes its statuses). */
+  readonly onDidLoad = this._onDidLoad.event;
 
   constructor(private runner: CliRunner) {}
+
+  setLocalSource(source: LocalSource): void {
+    this.localSource = source;
+  }
+
+  /** The Local list changed (only matters for the filters that use it). */
+  localChanged(): void {
+    if (this.preset === 'notHere' || this.preset === 'newerThanLocal') { this._onDidChangeTreeData.fire(); }
+  }
+
+  setPreset(preset: RemotePreset): void {
+    this.preset = preset;
+    this._onDidChangeTreeData.fire();
+  }
+
+  getPreset(): RemotePreset {
+    return this.preset;
+  }
+
+  /** The groups if the remote list is loaded without error, else undefined (status "unknown"). */
+  availableGroups(): BundleGroup[] | undefined {
+    return this.loaded && !this.loading && !this.lastError ? this.groups : undefined;
+  }
 
   setGroupBy(mode: RemoteGroupBy): void {
     this.groupBy = mode;
@@ -51,6 +83,16 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       const f = this.filter;
       list = list.filter(g => [g.sessionName, g.firstPrompt, g.device, g.projectFolder, g.sessionId,
         g.sessionPrefix, g.username, ...g.versions.map(v => v.tag)].some(v => (v || '').toLowerCase().includes(f)));
+    }
+    if (this.preset !== 'all') {
+      const status = this.localSource();
+      const ctx = {
+        localStatus: (sid: string) => status?.(sid),
+        localKnown: !!status,
+        thisDevice: localDeviceName(),
+        largeBytes: getLargeSessionBytes()
+      };
+      list = list.filter(g => matchesRemotePreset(g, this.preset, ctx));
     }
     const name = (g: BundleGroup) => (g.sessionName || g.firstPrompt || g.sessionPrefix).toLowerCase();
     const sorted = [...list];
@@ -119,6 +161,7 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     this.loading = false;
     this.loaded = true;
     this._onDidChangeTreeData.fire();
+    this._onDidLoad.fire();
   }
 
   /** Server mode: list bundles straight from the central server API. */
@@ -137,6 +180,7 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     this.loading = false;
     this.loaded = true;
     this._onDidChangeTreeData.fire();
+    this._onDidLoad.fire();
   }
 
   getTreeItem(element: TreeNode): vscode.TreeItem {
@@ -164,6 +208,12 @@ export class RemoteTreeProvider implements vscode.TreeDataProvider<TreeNode> {
         return [new MessageNode(text)];
       }
       const visible = this.visibleGroups();
+      if (visible.length === 0 && this.preset !== 'all') {
+        const label = REMOTE_PRESETS.find(p => p.value === this.preset)?.label ?? this.preset;
+        return [new MessageNode(`No sessions match the filter "${label}"${this.filter ? ` and "${this.filter}"` : ''}`, 'filter',
+          'Clear the filter with the button in the panel title',
+          { command: 'claudeContextSync.clearRemotePreset', title: 'Clear filter' })];
+      }
       if (visible.length === 0) {
         return [new MessageNode(`No sessions match "${this.filter}"`, 'search',
           'Clear the filter with the ✕ button in the panel title',

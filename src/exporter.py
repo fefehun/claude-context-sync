@@ -551,6 +551,7 @@ class SessionExporter:
                 found.extend(self._scan_jsonl_sessions(project_dir))
                 for entry in found:
                     entry['_configGroup'] = group.label
+                    entry['_projectPath'] = str(project_dir)
                 sessions.extend(found)
         _ScanCache.get().save()
         return sessions

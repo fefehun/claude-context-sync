@@ -312,6 +312,31 @@ def unchanged_since_sync(backend: Backend, session_id: str, project_dir: Optiona
     return prev.get("size") == fp["size"] and prev.get("mtime") == fp["mtime"]
 
 
+def local_sync_status(backend: Optional[Backend], session_id: str, project_dir: Optional[Path],
+                      state: Optional[dict] = None) -> Dict:
+    """
+    This machine's sync state of a local session against the configured remote,
+    WITHOUT network access (0.8.4): {"state": "never"|"unchanged"|"changed",
+    "filename": last pushed/pulled version or "", "synced_at": ISO or ""}.
+    Whether the remote has a newer version is decided by the caller (the
+    extension compares "filename" with the remote's latest version).
+    """
+    if backend is None:
+        return {"state": "never", "filename": "", "synced_at": ""}
+    if state is None:            # pass load_state() when asking for many sessions
+        state = load_state()
+    prev = state.get(_target_key(backend), {}).get(session_id, {})
+    if not prev:
+        return {"state": "never", "filename": "", "synced_at": ""}
+    try:
+        fp = fingerprint(Path(project_dir) / f"{session_id}.jsonl") if project_dir else None
+    except OSError:
+        fp = None
+    same = bool(fp) and prev.get("size") == fp["size"] and prev.get("mtime") == fp["mtime"]
+    return {"state": "unchanged" if same else "changed", "filename": prev.get("filename", ""),
+            "synced_at": prev.get("pushed_at", "")}
+
+
 # ---------------------------------------------------------------------------
 # Local backups (both modes)
 # ---------------------------------------------------------------------------

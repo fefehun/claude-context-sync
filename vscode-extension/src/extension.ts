@@ -11,6 +11,7 @@ import { registerHooksCommands } from './commands/hooksCommands';
 import { registerRestoreBackupCommand } from './commands/restoreBackupCommand';
 import { registerAutoSyncCommand, AutoSyncStatusBar } from './commands/autoSyncCommand';
 import { registerRemoteCommands } from './commands/remoteCommands';
+import { registerFilterCommands } from './commands/filterCommands';
 import { getCliPath, getServerUrl, getServerToken, getWatchArgs, isAutoSync, isSetupCompleted } from './config/settings';
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
@@ -86,10 +87,25 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     })
   );
 
+  const localView = vscode.window.createTreeView('claudeSyncLocal', { treeDataProvider: localTree });
+  const remoteView = vscode.window.createTreeView('claudeSyncRemote', { treeDataProvider: remoteTree });
+  context.subscriptions.push(localView, remoteView);
+
+  // Sync status (0.8.4): each panel uses the other's data
+  localTree.setRemoteSource(() => remoteTree.availableGroups());
+  remoteTree.setLocalSource(() => {
+    if (!localTree.isLoaded()) { return undefined; }
+    const byId = new Map(localTree.getSessions().map(s => [s.sessionId, s]));
+    return (sid: string) => {
+      const e = byId.get(sid) ?? [...byId.values()].find(x => sid.length === 8 && x.sessionId.startsWith(sid));
+      return e ? localTree.statusOf(e).status : undefined;
+    };
+  });
   context.subscriptions.push(
-    vscode.window.registerTreeDataProvider('claudeSyncLocal', localTree),
-    vscode.window.registerTreeDataProvider('claudeSyncRemote', remoteTree)
+    remoteTree.onDidLoad(() => localTree.remoteChanged()),
+    localTree.onDidLoad(() => remoteTree.localChanged())
   );
+  registerFilterCommands(context, localTree, remoteTree, localView, remoteView);
 
   // Status bar
   const statusBar = new StatusBarManager(context);

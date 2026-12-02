@@ -11,6 +11,10 @@ export interface SessionEntry {
   sessionName?: string; // readable name from the CLI "Name:" line (may be empty)
   configGroup?: string; // Claude config dir group from the CLI "Config:" line
   projectName?: string; // readable project name from the CLI "Project name:" line
+  sizeBytes?: number;   // session file size (CLI "Size:" line, 0.8.4)
+  syncState?: 'never' | 'unchanged' | 'changed';  // vs. this machine's last push/pull (CLI "Sync:" line)
+  syncedFile?: string;  // version this machine last pushed/pulled
+  syncedAt?: string;    // when
 }
 
 export interface BundleVersion {

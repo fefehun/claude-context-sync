@@ -200,3 +200,83 @@ test('automatic refresh is skipped while recent; manual refresh always runs', as
   await new Promise(r => setTimeout(r, 20));
   assert.strictEqual(calls, 3);
 });
+
+// ── 0.8.4: sync status + predefined filters ──────────────────────────────
+import { computeStatus, remoteLookup, matchesLocalPreset, matchesRemotePreset, statusSummary, encodeProjectDir } from '../tree/syncStatus';
+
+const SID = 'eeeeeeee-0000-0000-0000-000000000001';
+const remote = (versions: any[]) => groupServerBundles(versions.map(v => ({ project: 'p', session_prefix: 'eeeeeeee', session_id: SID, size: 5 * 1048576, ...v })));
+const entry = (sync: string) => parseListOutput(`Session ID: ${SID}\n  Messages: 1\n  Modified: 2026-12-02T10:00:00\n  Project: -home-u-app\n  Size: 209715200\n  Sync: ${sync}\n`)[0];
+
+test('list parser reads Size and Sync', () => {
+  const e = entry('changed | eeeeeeee_2.bundle.gz | 2026-12-01T10:00:00');
+  assert.strictEqual(e.sizeBytes, 209715200);
+  assert.strictEqual(e.syncState, 'changed');
+  assert.strictEqual(e.syncedFile, 'eeeeeeee_2.bundle.gz');
+});
+
+test('sync status: never / up to date / changed / newer on remote / diverged / unknown', () => {
+  const two = remote([{ filename: 'eeeeeeee_3', modified: '2026-12-02T00:00:00', device: 'lap' },
+                      { filename: 'eeeeeeee_2', modified: '2026-12-01T00:00:00', device: 'me' }]);
+  const look = remoteLookup(two);
+  const st = (sync: string, l: any = look) => computeStatus(entry(sync), l, 'me').status;
+  assert.strictEqual(st('never |  | ', remoteLookup([])), 'never');
+  assert.strictEqual(st('unchanged | eeeeeeee_3 | x'), 'uptodate');
+  assert.strictEqual(st('changed | eeeeeeee_3 | x'), 'changed');
+  assert.strictEqual(st('unchanged | eeeeeeee_2 | x'), 'remoteNewer');
+  assert.strictEqual(st('changed | eeeeeeee_2 | x'), 'diverged');
+  assert.strictEqual(st('never |  | '), 'diverged');          // no record here, latest from another device
+  assert.strictEqual(computeStatus(entry('never |  | '), remoteLookup(remote([{ filename: 'eeeeeeee_1', modified: '2026-12-01T00:00:00', device: 'me' }])), 'me').status, 'changed');
+  assert.strictEqual(computeStatus(entry('changed | eeeeeeee_3 | x'), undefined, 'me').status, 'unknown');
+  // a "saved before overwrite" version is never the latest
+  const withBackup = remoteLookup(remote([{ filename: 'eeeeeeee_9', modified: '2026-12-03T00:00:00', backup: true },
+                                          { filename: 'eeeeeeee_3', modified: '2026-12-02T00:00:00' }]));
+  assert.strictEqual(st('unchanged | eeeeeeee_3 | x', withBackup), 'uptodate');
+});
+
+test('local session row shows the status; up to date only the icon', () => {
+  const look = remoteLookup(remote([{ filename: 'eeeeeeee_3', modified: '2026-12-02T00:00:00' }]));
+  const changed = new SessionNode(entry('changed | eeeeeeee_3 | x'), false, computeStatus(entry('changed | eeeeeeee_3 | x'), look, 'me'));
+  assert.ok(String(changed.description).startsWith('🟠 changed · '));
+  assert.ok((changed.tooltip as any).value.includes('**Sync status:** 🟠 changed'));
+  assert.ok((changed.tooltip as any).value.includes('**Size:** 200\\.0 MB'));
+  const ok = new SessionNode(entry('unchanged | eeeeeeee_3 | x'), false, computeStatus(entry('unchanged | eeeeeeee_3 | x'), look, 'me'));
+  assert.ok(String(ok.description).startsWith('🟢 ') && !String(ok.description).includes('up to date'));
+});
+
+test('local presets', () => {
+  const e = entry('changed | eeeeeeee_3 | x');
+  const ctx = (s: any) => ({ status: () => s, largeBytes: 100 * 1048576, now: Date.parse('2026-12-02T20:00:00'), workspacePath: '/home/u/app' });
+  assert.ok(matchesLocalPreset(e, 'toPush', ctx('never')) && matchesLocalPreset(e, 'toPush', ctx('changed')));
+  assert.ok(!matchesLocalPreset(e, 'toPush', ctx('uptodate')));
+  assert.ok(matchesLocalPreset(e, 'remoteNewer', ctx('diverged')));
+  assert.ok(matchesLocalPreset(e, 'activeToday', ctx('x')) && matchesLocalPreset(e, 'large', ctx('x')));
+  assert.ok(matchesLocalPreset(e, 'currentProject', ctx('x')));
+  assert.strictEqual(encodeProjectDir('/home/u/my.app'), '-home-u-my-app');
+});
+
+test('remote presets', () => {
+  const g = groupServerBundles(TAGGED)[0];
+  const ctx = (local: any) => ({ localStatus: () => local, localKnown: true, thisDevice: 'devB', largeBytes: 1048576 });
+  assert.ok(matchesRemotePreset(g, 'notHere', ctx(undefined)) && !matchesRemotePreset(g, 'notHere', ctx('uptodate')));
+  assert.ok(matchesRemotePreset(g, 'newerThanLocal', ctx('remoteNewer')));
+  assert.ok(matchesRemotePreset(g, 'tagged', ctx('x')) && matchesRemotePreset(g, 'diverged', ctx('x')));
+  assert.ok(matchesRemotePreset(g, 'thisDevice', ctx('x')) && !matchesRemotePreset(g, 'otherDevices', ctx('x')));
+  assert.ok(matchesRemotePreset(g, 'large', ctx('x')) && !matchesRemotePreset(g, 'backup', ctx('x')));
+  assert.strictEqual(statusSummary(['never', 'changed', 'never', 'uptodate']), '2 never pushed, 1 changed, 1 up to date');
+});
+
+test('local panel: filter + counts on project rows', async () => {
+  const two = `Session ID: ${SID}\n  Messages: 1\n  Project: -p\n  Sync: changed | eeeeeeee_3 | x\nSession ID: ffffffff-0000-0000-0000-000000000002\n  Messages: 1\n  Project: -p\n  Sync: never |  | \n`;
+  const p = new SessionTreeProvider({ run: async () => ({ exitCode: 0, stdout: two, stderr: '', timedOut: false }) } as any);
+  p.setRemoteSource(() => remote([{ filename: 'eeeeeeee_3', modified: '2026-12-02T00:00:00' }]));
+  p.refresh();
+  await new Promise(r => setTimeout(r, 20));
+  const proj = (p.getChildren() as any[])[0];
+  assert.strictEqual(proj.description, '2 sessions · 2 to push');
+  p.setPreset('never');
+  const only = p.getChildren((p.getChildren() as any[])[0]) as any[];
+  assert.deepStrictEqual(only.map(n => n.sessionId), ['ffffffff-0000-0000-0000-000000000002']);
+  p.setPreset('uptodate');
+  assert.ok(String((p.getChildren() as any[])[0].label).includes('No sessions match'));
+});
