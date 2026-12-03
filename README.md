@@ -392,6 +392,39 @@ git pull
 docker compose up -d --build     # the sync-data volume is kept
 ```
 
+#### 5. NAS backup (SMB, optional)
+
+`claude-sync-server/backup/` is a small backup container that copies the server's data directory to an SMB share (NAS) every night:
+
+- **complete and plain:** every run writes one folder per day (`YYYY-MM-DD`) into the share root, holding a complete, unencrypted copy of the data directory (sessions with their `.meta.json` sidecars, `users.json`, `memory`), so any day can be restored by simply copying its folder back, with any tool. `users.json` holds only SHA-256 hashes of the tokens.
+- **small:** files that did not change since the previous day are **hard links** to the previous day's copy, so a new day only costs the space of what changed (bundles never change after upload). The share must support hard links (Samba / Windows SMB2+ shares do).
+- **retention:** the last 7 days, plus the newest backup of each of the last 4 weeks and of each of the last 6 months (`KEEP_DAILY`, `KEEP_WEEKLY`, `KEEP_MONTHLY`); older day folders are deleted.
+- **safe:** the data directory is mounted read-only; partial uploads are skipped; a day folder appears only when it is complete (`YYYY-MM-DD.partial` while running).
+- **status:** the result of the last run is written to the state directory (`status.json`) and shown on the admin dashboard (mount it read-only into the server and set `SYNC_BACKUP_STATUS`); the dashboard warns when the last run failed, is older than 30 hours, or the backup is bigger than `WARN_GB` (default 200).
+
+```yaml
+  nas-backup:
+    build: ./backup
+    env_file: nas-backup.env       # CCS_NAS_HOST, CCS_NAS_SHARE, CCS_USER, CCS_PASSWORD (keep it out of git)
+    environment:
+      - TZ=Europe/Budapest
+      - BACKUP_TIME=03:00
+    volumes:
+      - <host path of the server data>:/data:ro
+      - <host path for the backup state>:/state
+    restart: unless-stopped
+```
+
+Bind mounts are resolved by the Docker daemon, so use **host** paths (this matters when compose runs inside another container that uses the host's Docker socket). Commands:
+
+```bash
+docker exec <backup container> python nas_backup.py run                       # back up now
+docker exec <backup container> python nas_backup.py list                      # day folders on the share
+docker exec <backup container> python nas_backup.py restore 2026-12-03 /dir   # into an EMPTY folder
+```
+
+To restore the server: stop it, copy a day folder's content into its (empty) data directory, start it.
+
 ### Client setup
 
 On every machine (CLI):
@@ -1173,6 +1206,9 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 - [x] VSCode extension: restarts watcher daemon on activation when `autoSync` was ON
 - [x] Docker support for the central server (Dockerfile + docker-compose.yml)
 - [x] Admin web dashboard at `/admin/` with session management and sharing overview
+
+### Server: NAS backup (fork)
+- [x] Nightly complete, unencrypted backup of the server data to an SMB share: one folder per day, unchanged files as hard links, 7 daily / 4 weekly / 6 monthly kept, read-only source, `restore` command; status on the admin dashboard
 
 ### v0.8.6 (fork, server + CLI + extension)
 - [x] Every version records the session's original working folder (`project_path`): sent on push (server and Git mode), read once from older bundles by the server; shown by `sync-list` (`path:`) and in the Remote hover

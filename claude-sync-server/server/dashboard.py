@@ -17,7 +17,9 @@ Routes:
 Auth: cookie `admin_token` checked against the user store (must be admin).
 """
 
+import json
 import os
+from datetime import datetime
 from pathlib import Path
 from fastapi import APIRouter, Request, Form, Cookie
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -85,6 +87,38 @@ async def login_submit(request: Request, token: str = Form(...)):
 # Dashboard
 # ---------------------------------------------------------------------------
 
+BACKUP_STATUS_FILE = os.environ.get("SYNC_BACKUP_STATUS", "")
+BACKUP_STALE_HOURS = 30
+
+
+def backup_status() -> Optional[dict]:
+    """
+    Status of the NAS backup (written by the backup container, mounted read-only).
+    None when no backup is configured; adds "stale" when the last run is too old.
+    """
+    if not BACKUP_STATUS_FILE:
+        return None
+    try:
+        status = json.loads(Path(BACKUP_STATUS_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"ok": False, "error": "No backup has run yet"}
+    except Exception as e:
+        return {"ok": False, "error": f"Backup status unreadable: {e}"}
+    try:
+        finished = datetime.fromisoformat(status.get("finished", ""))
+        now = datetime.now(finished.tzinfo) if finished.tzinfo else datetime.now()
+        age_h = (now - finished).total_seconds() / 3600
+        status["age_hours"] = round(age_h, 1)
+        if age_h > BACKUP_STALE_HOURS:
+            status["stale"] = f"Last backup is {age_h:.0f} hours old"
+    except ValueError:
+        pass
+    for k in ("backup_bytes", "sent_bytes", "share_free_bytes"):
+        if isinstance(status.get(k), (int, float)):
+            status[k.replace("_bytes", "_gb")] = round(status[k] / 1024 ** 3, 2)
+    return status
+
+
 @router.get("/", response_class=HTMLResponse)
 def dashboard_page(request: Request):
     user, redirect = _require_admin(request)
@@ -97,7 +131,7 @@ def dashboard_page(request: Request):
 
     return templates.TemplateResponse(
         "dashboard.html",
-        {"request": request, "stats": stats, "active": "dashboard"},
+        {"request": request, "stats": stats, "active": "dashboard", "backup": backup_status()},
     )
 
 

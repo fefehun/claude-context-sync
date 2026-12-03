@@ -55,3 +55,31 @@ def test_dashboard_pages_and_delete(client, make_user):
                                                     "back": "https://evil"}, follow_redirects=False)
     assert r.status_code == 302 and r.headers["location"].startswith("/admin/sessions")
     assert "Sessions (1)" in client.get("/admin/sessions").text
+
+
+def test_dashboard_backup_status(client, tmp_path, monkeypatch):
+    """The NAS backup status (a file written by the backup container) is shown on the dashboard."""
+    import json
+    from datetime import datetime, timedelta
+    from server import dashboard
+    client.cookies.set("admin_token", auth.generate_token("admin", is_admin=True))
+    monkeypatch.setattr(dashboard, "BACKUP_STATUS_FILE", "")
+    assert "NAS Backup" not in client.get("/admin/").text                 # not configured: no section
+    f = tmp_path / "status.json"
+    monkeypatch.setattr(dashboard, "BACKUP_STATUS_FILE", str(f))
+    assert "No backup has run yet" in client.get("/admin/").text
+    now = datetime.now()
+    ok = {"ok": True, "day": "2026-12-03", "finished": now.isoformat(timespec="seconds"), "seconds": 9.2,
+          "files": 1424, "sent_files": 0, "linked_files": 1424, "backup_bytes": 3 * 1024 ** 3,
+          "kept_days": ["2026-12-03"], "share_free_bytes": 10 ** 12}
+    f.write_text(json.dumps(ok))
+    h = client.get("/admin/").text
+    assert "2026-12-03" in h and "3.0 GB" not in h and ">3.0<" in h.replace(" ", "") and "failed" not in h
+    f.write_text(json.dumps({**ok, "finished": (now - timedelta(hours=40)).isoformat(timespec="seconds")}))
+    assert "Last backup is 40 hours old" in client.get("/admin/").text
+    f.write_text(json.dumps({"ok": False, "finished": now.isoformat(), "error": "OSError: NAS unreachable"}))
+    assert "Backup failed: OSError: NAS unreachable" in client.get("/admin/").text
+    aware = datetime.now().astimezone() - timedelta(hours=2)          # time zone in the timestamp
+    f.write_text(json.dumps({**ok, "finished": aware.isoformat(timespec="seconds")}))
+    h = client.get("/admin/").text
+    assert "hours old" not in h and "2026-12-03" in h

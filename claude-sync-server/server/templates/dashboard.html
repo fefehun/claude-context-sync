@@ -26,6 +26,38 @@
   </div>
 </div>
 
+{% if backup is not none %}
+<h2>NAS Backup</h2>
+{% if not backup.ok %}
+<div class="alert alert-error">Backup failed: {{ backup.error }}{% if backup.finished %} ({{ backup.finished }}){% endif %}</div>
+{% else %}
+{% if backup.stale %}<div class="alert alert-error">{{ backup.stale }}</div>{% endif %}
+{% if backup.warning %}<div class="alert alert-error">{{ backup.warning }}</div>{% endif %}
+<div class="cards">
+  <div class="card">
+    <div class="label">Last backup</div>
+    <div class="value">{{ backup.day }}</div>
+    <div class="unit">finished {{ backup.finished }} · {{ backup.seconds }} s</div>
+  </div>
+  <div class="card">
+    <div class="label">Backup size</div>
+    <div class="value">{{ backup.backup_gb }}</div>
+    <div class="unit">GB on the NAS (all kept days)</div>
+  </div>
+  <div class="card">
+    <div class="label">Last run</div>
+    <div class="value">{{ backup.files }}</div>
+    <div class="unit">files · {{ backup.sent_files }} sent, {{ backup.linked_files }} unchanged</div>
+  </div>
+  <div class="card">
+    <div class="label">Kept days</div>
+    <div class="value">{{ backup.kept_days | length }}</div>
+    <div class="unit">{{ backup.kept_days | join(", ") }}</div>
+  </div>
+</div>
+{% endif %}
+{% endif %}
+
 <h2>Quick Links</h2>
 <div style="display:flex;gap:12px;flex-wrap:wrap;">
   <a href="/admin/users" class="btn btn-ghost">Manage Users</a>
