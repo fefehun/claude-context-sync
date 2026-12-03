@@ -35,6 +35,7 @@ export interface LocalBundle {
   parent: string;
   diverged: boolean;
   backup: boolean;
+  projectPath: string;      // original working folder (0.8.6 sidecars), "" if unknown
 }
 
 /** Read the optional metadata sidecar written next to a bundle by newer CLIs. */
@@ -46,10 +47,11 @@ function readMeta(bundlePath: string) {
       device: str(data?.device), sessionName: str(data?.session_name), tag: str(data?.tag),
       taggedAt: str(data?.tagged_at), parent: str(data?.parent),
       diverged: data?.diverged === true || ['1', 'true', 'yes'].includes(String(data?.diverged).toLowerCase()),
-      backup: data?.backup === true || ['1', 'true', 'yes'].includes(String(data?.backup).toLowerCase())
+      backup: data?.backup === true || ['1', 'true', 'yes'].includes(String(data?.backup).toLowerCase()),
+      projectPath: str(data?.project_path)
     };
   } catch {
-    return { device: '', sessionName: '', tag: '', taggedAt: '', parent: '', diverged: false, backup: false };
+    return { device: '', sessionName: '', tag: '', taggedAt: '', parent: '', diverged: false, backup: false, projectPath: '' };
   }
 }
 
@@ -229,6 +231,7 @@ export function groupBundles(bundles: LocalBundle[]): BundleGroup[] {
       taggedSize: tagged.reduce((n, b) => n + (b.size || 0), 0),
       diverged: items.some(b => b.diverged),
       latestIso: items[0]?.timestamp ?? '',
+      projectPath: items.find(b => b.projectPath)?.projectPath || undefined,
       versions
     });
   }

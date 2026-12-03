@@ -175,11 +175,11 @@ def derive_session_name(jsonl_path: Path) -> str:
 
 
 def find_session_cwd(jsonl_path: Path, max_lines: int = 200) -> str:
-    """Return the working directory recorded in the session ("" if not found early on)."""
+    """Return the working directory recorded in the session ("" if not found early on; max_lines=0: no limit)."""
     try:
         with open(jsonl_path, "r", encoding="utf-8", errors="replace") as f:
             for i, line in enumerate(f):
-                if i >= max_lines:
+                if max_lines and i >= max_lines:
                     break
                 if '"cwd"' not in line:
                     continue
@@ -198,14 +198,20 @@ def build_metadata(session_id: str, project_name: str, bundle_filename: str,
                    project_dir: Optional[Path] = None) -> Dict:
     """Build the metadata dict for a bundle that is about to be pushed."""
     session_name = ""
+    project_path = ""
     if project_dir is not None:
         session_name = derive_session_name(Path(project_dir) / f"{session_id}.jsonl")
+        # The session's original working folder (0.8.6): a pull on another
+        # machine defaults to it when the same path exists there.
+        # (no line limit: some sessions start with large entries without a cwd)
+        project_path = find_session_cwd(Path(project_dir) / f"{session_id}.jsonl", max_lines=0)
     return {
         "schema": META_SCHEMA_VERSION,
         "session_id": session_id,
         "session_name": session_name,
         "device": get_device_name(),
         "project": project_name or "",
+        "project_path": project_path,
         "filename": bundle_filename,
         "pushed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "client_version": _client_version(),

@@ -52,3 +52,13 @@ def test_device_and_cwd(tmp_path, monkeypatch):
     assert sm.find_session_cwd(p) == "/home/u/proj"
     m = sm.build_metadata("sid", "proj", "sid_x.bundle.gz", tmp_path)
     assert m["session_id"] == "sid" and m["client_version"] and m["schema"] == 1
+
+
+def test_build_metadata_project_path_beyond_200_lines(tmp_path):
+    """0.8.6: the original folder is found even when the first cwd comes late."""
+    import json as _json
+    from src import session_meta as sm2
+    lines = [_json.dumps({"type": "file-history-snapshot", "n": i}) for i in range(500)]
+    lines.append(_json.dumps({"type": "user", "cwd": "/home/u/late", "message": {"content": "hi"}}))
+    (tmp_path / "sid.jsonl").write_text("\n".join(lines) + "\n")
+    assert sm2.build_metadata("sid", "proj", "sid_x.bundle.gz", tmp_path)["project_path"] == "/home/u/late"

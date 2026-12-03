@@ -105,7 +105,7 @@ export function registerRemoteCommands(
       if (!target?.v) { return; }
       const group = node instanceof RemoteSessionNode ? node.group
         : remoteTree.getGroups().find(g => g.sessionPrefix === target.prefix);
-      const folder = findOriginalFolder(group?.sessionId || target.prefix, group?.projectFolder).folder
+      const folder = findOriginalFolder(group?.sessionId || target.prefix, group?.projectFolder, group?.projectPath).folder
         ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
       const args = ['sync-pull', target.prefix, '--bundle-file', target.v.filename, '--as-copy',
         '--copy-label', target.v.tag || target.v.device || 'remote'];

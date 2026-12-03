@@ -24,8 +24,10 @@ def test_bulk_push_names_and_skip_unchanged(home, server_user):
     assert rows["11111111"]["session_name"] == "Alpha one" and rows["11111111"]["device"] == "dev1"
     assert rows["11111111"]["project"] == "alpha" and rows["22222222"]["project"] == "beta"
     assert rows["22222222"]["client_version"]
+    assert rows["11111111"]["project_path"] == "/home/u/alpha"          # 0.8.6: original folder
     listing = run_cli(home, "sync-list").stdout
     assert "alpha  [dev1]  |  Alpha one" in listing
+    assert "    path: /home/u/alpha" in listing
     r = run_cli(home, "sync-push", "--all-projects", "--compress")
     assert "pushed: 0, unchanged: 2" in r.stdout
     r = run_cli(home, "sync-push", "--session", SID1, "--compress", "--if-changed")

@@ -122,6 +122,7 @@ export function registerPullCommand(
     vscode.commands.registerCommand('claudeContextSync.pull', async (node?: RemoteSessionNode | RemoteVersionNode) => {
       let sessionPrefix: string | undefined;
       let bundleProjectFolder: string | undefined;
+      let bundleProjectPath: string | undefined;   // original folder on the pushing machine (0.8.6)
       let exactBundleFile: string | undefined;
       let fullSessionId: string | undefined;
       let sourceDevice: string | undefined;
@@ -132,11 +133,13 @@ export function registerPullCommand(
         // find the group to get projectFolder
         const group = remoteTree.getGroups().find(g => g.sessionPrefix === sessionPrefix);
         bundleProjectFolder = group?.projectFolder;
+        bundleProjectPath = group?.projectPath;
         fullSessionId = group?.sessionId;
         sourceDevice = node.version.device || group?.device;
       } else if (node instanceof RemoteSessionNode) {
         sessionPrefix = node.group.sessionPrefix;
         bundleProjectFolder = node.group.projectFolder;
+        bundleProjectPath = node.group.projectPath;
         fullSessionId = node.group.sessionId;
         sourceDevice = node.group.device;
         // Always pull the latest version when clicking the session node
@@ -146,7 +149,7 @@ export function registerPullCommand(
         const groups = remoteTree.getGroups();
         if (groups.length > 0) {
           // Flatten all versions into a single list for easy picking
-          const items: (vscode.QuickPickItem & { prefix: string; projectFolder: string })[] = [];
+          const items: (vscode.QuickPickItem & { prefix: string; projectFolder: string; projectPath?: string })[] = [];
           for (const g of groups) {
             for (const v of g.versions) {
               items.push({
@@ -154,7 +157,8 @@ export function registerPullCommand(
                 description: v.device ? `${g.projectFolder} · ${v.device}` : g.projectFolder,
                 detail: (g.sessionName || g.firstPrompt)?.slice(0, 80),
                 prefix: g.sessionPrefix,
-                projectFolder: g.projectFolder
+                projectFolder: g.projectFolder,
+                projectPath: g.projectPath
               });
             }
           }
@@ -164,6 +168,7 @@ export function registerPullCommand(
           });
           sessionPrefix = picked?.prefix;
           bundleProjectFolder = picked?.projectFolder;
+          bundleProjectPath = picked?.projectPath;
         } else {
           // No remote data loaded yet — ask to refresh or type manually
           const action = await vscode.window.showWarningMessage(
@@ -236,12 +241,13 @@ export function registerPullCommand(
         }
       }
 
-      // Target folder (0.8.5): the session's ORIGINAL folder on this machine by
-      // default — where it already is, else the only local project with the
-      // remote project's name; the folder open in VS Code only if none is found.
+      // Target folder (0.8.5/0.8.6): the session's ORIGINAL folder on this machine
+      // by default — where it already is, else its original path if that exists
+      // here, else the only local project with the remote project's name; the
+      // folder open in VS Code only if none is found.
       const workspacePath = getWorkspacePath();
       let targetProjectPath = workspacePath;
-      const original = findOriginalFolder(fullSessionId || sessionPrefix, bundleProjectFolder);
+      const original = findOriginalFolder(fullSessionId || sessionPrefix, bundleProjectFolder, bundleProjectPath);
 
       if (original.folder) {
         targetProjectPath = original.folder;

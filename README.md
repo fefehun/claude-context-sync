@@ -6,7 +6,7 @@
 
 **Claude Context Sync** is a CLI tool that exports and imports Claude Code sessions between devices. It solves the problem of absolute path differences between machines using a smart path-transformation system.
 
-**Current version: 0.8.5** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
+**Current version: 0.8.6** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
 
 **Features:**
 - Full session transfer: messages, file-history, and todos
@@ -59,7 +59,7 @@ The extension includes the CLI bundled inside — no Python or pip installation 
   - Remote: Not on this machine, Newer than local, Tagged, Diverged, From this device, From other devices, Saved before overwrite, Large (combines with the text filter)
   - "Large" uses the `largeSessionMB` setting (default 100)
 - **Remote Bundles panel** — sessions stored on the central server or in your Git repo, labeled "device · session name"; group **by device** or by project, **filter** (name, device, project, ID) and **sort** (latest / name / size); delete a session or a single version
-- **Push / Pull buttons** — push one session, a whole project, or **Push All** (every changed session; the confirmation shows the counts first, e.g. "3 never pushed, 1 changed, 4 up to date"); **Push with Tag…** (right-click) tags the pushed version; pull goes into the session's **original folder** by default (where the session already is on this machine, else the local project with the same name as the remote "Project:"; asks if several match, the open folder is used only when none is found); it never overwrites a local session unless you confirm: **Save my local state first, then overwrite** (recommended), **Import as copy**, or overwrite
+- **Push / Pull buttons** — push one session, a whole project, or **Push All** (every changed session; the confirmation shows the counts first, e.g. "3 never pushed, 1 changed, 4 up to date"); **Push with Tag…** (right-click) tags the pushed version; pull goes into the session's **original folder** by default (where the session already is on this machine, else the folder it was started in on the pushing machine if that path exists here — shown as "Original folder" in the hover —, else the local project with the same name as the remote "Project:"; asks if several match, the open folder is used only when none is found); it never overwrites a local session unless you confirm: **Save my local state first, then overwrite** (recommended), **Import as copy**, or overwrite
 - **Tags** — right-click a remote version: **Tag & Keep…**, **Remove Tag**, **Pull as Copy**; tagged versions show 📌, parallel versions ⑂
 - **Hover** — the same labeled tooltip everywhere: Session name, Device (remote only), Project, Session ID, Modified
 - **Backup history** — view and restore previous backups of any session by date
@@ -1011,7 +1011,7 @@ Import (laptop):   ${PROJECTS}/my-app
 
 Optional fields: `session.subagents` (with `--with-subagents`). Older importers ignore unknown fields.
 
-Next to every bundle a small metadata file `<bundle>.meta.json` is stored (on the server and in the Git repo) with `device`, `session_name`, `session_id`, `client_version`, `parent`, `diverged`, `tag` (+ `tagged_at`, `tagged_by`) and `backup`. The bundle itself is unchanged, so older clients keep working.
+Next to every bundle a small metadata file `<bundle>.meta.json` is stored (on the server and in the Git repo) with `device`, `session_name`, `session_id`, `client_version`, `parent`, `diverged`, `tag` (+ `tagged_at`, `tagged_by`), `backup` and `project_path` (the folder the session was started in, 0.8.6; for older bundles the server reads it once from the bundle and caches it, encrypted bundles excepted). The bundle itself is unchanged, so older clients keep working.
 
 ### Integrity Validation
 
@@ -1173,6 +1173,10 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 - [x] VSCode extension: restarts watcher daemon on activation when `autoSync` was ON
 - [x] Docker support for the central server (Dockerfile + docker-compose.yml)
 - [x] Admin web dashboard at `/admin/` with session management and sharing overview
+
+### v0.8.6 (fork, server + CLI + extension)
+- [x] Every version records the session's original working folder (`project_path`): sent on push (server and Git mode), read once from older bundles by the server; shown by `sync-list` (`path:`) and in the Remote hover
+- [x] Pull uses it: if that folder exists on this machine it is the default target, even when Claude never ran there before (0.8.5 only found folders known to the local Claude projects)
 
 ### v0.8.5 (fork, extension only)
 - [x] Pull (and Pull as Copy) defaults to the session's original folder: its existing local folder, else the only local project with the remote project's name; several matches -> choose; the folder open in VS Code only as the last fallback

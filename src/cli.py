@@ -947,6 +947,8 @@ def _print_groups(groups: list) -> None:
         if g.get("tagged"):
             header += f"  ·  {g['tagged']} tagged ({g['tagged_size'] / 1048576:.1f} MB)"
         click.echo(header)
+        if g.get("project_path"):
+            click.echo(f"    path: {g['project_path']}")
         for j, v in enumerate(g["versions"]):
             sub = chr(ord("a") + j) if j < 26 else "?"
             when = (v.get("modified") or "")[:16].replace("T", " ") or "(no date)"

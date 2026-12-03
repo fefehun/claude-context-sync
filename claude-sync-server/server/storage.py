@@ -11,6 +11,7 @@ device / session_name / session_id (sent by newer clients). Sidecars are never
 treated as bundles.
 """
 
+import gzip
 import json
 import os
 import re
@@ -27,8 +28,13 @@ MAX_NAME_LENGTH = 200
 
 # Optional metadata sidecar written next to each bundle: {bundle_file}.meta.json
 META_SUFFIX = ".meta.json"
-META_FIELDS = ("device", "session_name", "session_id", "client_version", "parent", "diverged", "tag", "backup")
+META_FIELDS = ("device", "session_name", "session_id", "client_version", "parent", "diverged", "tag", "backup",
+               "project_path")
 MAX_META_LENGTH = 200
+MAX_PATH_LENGTH = 1024      # project_path: the session's original working folder (0.8.6)
+PATH_SCAN_BYTES = 64 * 1024 * 1024  # old bundles: look for the first "cwd" in this much decompressed text
+_SCAN_MARK = f"{PATH_SCAN_BYTES // (1024 * 1024)}MB"
+_CWD_JSON_RE = re.compile(r'"cwd"\s*:\s*("(?:[^"\\]|\\.)*")')
 
 MAX_TAG_LENGTH = 100
 
@@ -178,7 +184,10 @@ def _clean_meta(meta: Optional[dict]) -> dict:
         value = (meta or {}).get(key)
         if value is None:
             continue
-        value = " ".join(str(value).split())[:MAX_META_LENGTH]
+        if key == "project_path":   # keep spaces as they are; only one line, bounded
+            value = str(value).replace("\r", "").replace("\n", "").strip()[:MAX_PATH_LENGTH]
+        else:
+            value = " ".join(str(value).split())[:MAX_META_LENGTH]
         if value:
             cleaned[key] = value
     return cleaned
@@ -259,6 +268,57 @@ async def save_bundle_stream(username: str, project: str, filename: str, upload,
     return _finalize(dest, username, meta), size
 
 
+def scan_project_path(bundle_path: Path) -> str:
+    """The first "cwd" recorded in a bundle ("" if none found early / encrypted / unreadable)."""
+    if bundle_path.name.endswith(".enc"):
+        return ""
+    try:
+        opener = gzip.open if bundle_path.name.endswith(".gz") else open
+        with opener(bundle_path, "rb") as f:
+            # Chunk by chunk with a small overlap (a match may span two chunks),
+            # so memory stays small even when the first cwd is far in.
+            tail, read = b"", 0
+            while read < PATH_SCAN_BYTES:
+                chunk = f.read(1024 * 1024)
+                if not chunk:
+                    break
+                read += len(chunk)
+                text = (tail + chunk).decode("utf-8", errors="replace")
+                m = _CWD_JSON_RE.search(text)
+                if m:
+                    value = json.loads(m.group(1))
+                    return value.strip()[:MAX_PATH_LENGTH] if isinstance(value, str) else ""
+                tail = (tail + chunk)[-(2 * MAX_PATH_LENGTH + 64):]
+    except Exception:
+        pass
+    return ""
+
+
+def _write_meta(bundle_path: Path, meta: dict) -> None:
+    tmp = bundle_path.with_name(f"{TMP_PREFIX}{uuid.uuid4().hex}")
+    tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, _meta_path(bundle_path))
+
+
+def project_path_of(bundle_path: Path, meta: dict) -> str:
+    """
+    The session's original working folder. Sent by 0.8.6+ clients; for older
+    bundles it is read once from the bundle itself and cached in the sidecar.
+    """
+    # "project_path_scanned" = the scan limit used; a larger limit rescans the misses
+    if meta.get("project_path") or meta.get("project_path_scanned") == _SCAN_MARK:
+        return meta.get("project_path", "")
+    value = scan_project_path(bundle_path)
+    try:
+        cached = dict(meta) if meta else {"session_id": session_key(bundle_path.name)}
+        cached["project_path"] = value
+        cached["project_path_scanned"] = _SCAN_MARK
+        _write_meta(bundle_path, cached)
+    except Exception:
+        pass
+    return value
+
+
 def list_bundles(username: str, project: Optional[str] = None) -> list[dict]:
     """List all bundles for a user, optionally filtered by project."""
     base = _user_dir(username)
@@ -292,6 +352,7 @@ def list_bundles(username: str, project: Optional[str] = None) -> list[dict]:
                 "parent": meta.get("parent", ""),
                 "diverged": str(meta.get("diverged", "")).lower() in ("1", "true", "yes"),
                 "backup": str(meta.get("backup", "")).lower() in ("1", "true", "yes"),
+                "project_path": project_path_of(f, meta),
             })
     return results
 

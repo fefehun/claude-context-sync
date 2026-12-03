@@ -58,6 +58,7 @@ export interface BundleGroup {
   taggedCount?: number; // versions with a tag (kept)
   taggedSize?: number;  // bytes of tagged versions
   diverged?: boolean;   // any version diverged
+  projectPath?: string; // original working folder on the pushing machine (0.8.6, newest known)
 }
 
 export interface DeviceEntry {

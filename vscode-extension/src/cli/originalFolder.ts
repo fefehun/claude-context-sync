@@ -2,14 +2,16 @@
  * originalFolder.ts — where a pulled session belongs on this machine (0.8.5).
  *
  * The Remote list knows the session's project folder NAME (the "Project:" in
- * the hover, e.g. "claude-context-sync"). The real working folder is found
- * locally, in this order:
+ * the hover, e.g. "claude-context-sync") and, from 0.8.6, its ORIGINAL PATH on
+ * the machine that pushed it. The folder used here, in this order:
  *   1. the session already exists here -> the folder it lives in (its cwd)
- *   2. a local Claude project whose folder has that name -> its folder
+ *   2. the original path, if that folder exists on this machine
+ *   3. a local Claude project whose folder has that name -> its folder
  * Real folders are read from the `cwd` of the project's session files
  * (only the first 64 KB of a file is read, so big sessions cost nothing).
  */
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { configGroups, findLocalSession } from '../config/claudeDirs';
 
@@ -18,8 +20,9 @@ const HEAD_BYTES = 64 * 1024;
 export interface OriginalFolder {
   /** The one folder to use by default (undefined: none found or ambiguous). */
   folder?: string;
-  /** Why: 'existing' = where the session already is, 'name' = only local project with that name. */
-  source?: 'existing' | 'name';
+  /** Why: 'existing' = where the session already is, 'original' = its original path exists here,
+   *  'name' = only local project with that name. */
+  source?: 'existing' | 'original' | 'name';
   /** Several local projects with the same name: let the user choose. */
   candidates: string[];
 }
@@ -70,14 +73,31 @@ function isDir(p: string): boolean {
   try { return fs.statSync(p).isDirectory(); } catch { return false; }
 }
 
-export function findOriginalFolder(sessionIdOrPrefix: string, projectName?: string): OriginalFolder {
+/**
+ * The original path as a folder of THIS machine ('' if it can't be one):
+ * ${HOME} / ~ (paths normalized by the exporter) become this home folder;
+ * other template variables and Windows paths on Linux/macOS are skipped.
+ */
+export function resolveOriginalPath(original: string | undefined, home: string = os.homedir()): string {
+  let p = (original || '').trim();
+  if (!p) { return ''; }
+  p = p.replace(/^\$\{HOME\}(?=$|[\\/])/, home).replace(/^~(?=$|[\\/])/, home);
+  if (p.includes('${')) { return ''; }
+  if (path.sep === '/' && (/^[a-zA-Z]:[\\/]/.test(p) || p.startsWith('\\'))) { return ''; }
+  return path.isAbsolute(p) ? path.normalize(p) : '';
+}
+
+export function findOriginalFolder(sessionIdOrPrefix: string, projectName?: string, originalPath?: string): OriginalFolder {
   // 1. The session is already on this machine
   const existing = sessionIdOrPrefix ? findLocalSession(sessionIdOrPrefix) : undefined;
   if (existing) {
     const dir = folderOfProjectDir(path.join(existing.group.projectsDir, existing.projectDir), sessionIdOrPrefix);
     if (dir && isDir(dir)) { return { folder: dir, source: 'existing', candidates: [dir] }; }
   }
-  // 2. Local Claude projects whose folder has the same name
+  // 2. The folder the session was started in on the pushing machine, if it exists here
+  const orig = resolveOriginalPath(originalPath);
+  if (orig && isDir(orig)) { return { folder: orig, source: 'original', candidates: [orig] }; }
+  // 3. Local Claude projects whose folder has the same name
   const want = normName(projectName || '');
   if (!want) { return { candidates: [] }; }
   const found = new Set<string>();

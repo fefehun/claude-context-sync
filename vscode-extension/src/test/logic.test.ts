@@ -316,3 +316,47 @@ test('original folder: existing session, then unique project name, else candidat
   assert.strictEqual(cwdOfSessionFile(f), path.sep === '/' ? '/home/u/x' : '\\home\\u\\x');
   delete settings['claudeDirs'];
 });
+
+// ── 0.8.6: the original path stored with the bundle ─────────────────────────
+import { resolveOriginalPath } from '../cli/originalFolder';
+
+test('original path: used when it exists here (no Claude project needed), after an existing session', () => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ccs-orig2-'));
+  const cfg = path.join(root, '.claude'); fs.mkdirSync(path.join(cfg, 'projects'), { recursive: true });
+  settings['claudeDirs'] = [cfg];
+  const ws = path.join(root, 'react-ws'); fs.mkdirSync(ws);
+  // no local Claude project at all -> the original path decides
+  const r = findOriginalFolder('dddddddd-0000-0000-0000-000000000001', 'react-ws', ws);
+  assert.strictEqual(r.folder, ws); assert.strictEqual(r.source, 'original');
+  // original path missing here -> falls back to the name search (none) -> nothing
+  assert.deepStrictEqual(findOriginalFolder('dddddddd', 'react-ws', path.join(root, 'gone')), { candidates: [] });
+  // an existing local session still wins
+  const other = path.join(root, 'elsewhere'); fs.mkdirSync(other);
+  const pd = path.join(cfg, 'projects', other.replace(/[^a-zA-Z0-9]/g, '-')); fs.mkdirSync(pd);
+  fs.writeFileSync(path.join(pd, 'dddddddd-0000-0000-0000-000000000001.jsonl'), JSON.stringify({ cwd: other }) + '\n');
+  assert.strictEqual(findOriginalFolder('dddddddd-0000-0000-0000-000000000001', 'react-ws', ws).folder, other);
+  delete settings['claudeDirs'];
+});
+
+test('original path: ${HOME} / ~ resolved, Windows paths and unknown templates skipped on Linux', () => {
+  if (require('path').sep !== '/') { return; }
+  assert.strictEqual(resolveOriginalPath('${HOME}/proj', '/home/me'), '/home/me/proj');
+  assert.strictEqual(resolveOriginalPath('~/proj', '/home/me'), '/home/me/proj');
+  assert.strictEqual(resolveOriginalPath('/srv/x/', '/home/me'), '/srv/x/');
+  assert.strictEqual(resolveOriginalPath('${PROJECTS}/proj', '/home/me'), '');
+  assert.strictEqual(resolveOriginalPath('C:\\Users\\me\\proj', '/home/me'), '');
+  assert.strictEqual(resolveOriginalPath('relative/x', '/home/me'), '');
+  assert.strictEqual(resolveOriginalPath('', '/home/me'), '');
+});
+
+test('remote groups carry the original path (server + git sidecar) and the hover shows it', () => {
+  const g = groupServerBundles([
+    { project: 'p', filename: 'e_2', size: 1, modified: '2026-01-02T00:00:00', session_prefix: 'eeeeeeee' },
+    { project: 'p', filename: 'e_1', size: 1, modified: '2026-01-01T00:00:00', session_prefix: 'eeeeeeee', project_path: '/w/p' }
+  ]);
+  assert.strictEqual(g[0].projectPath, '/w/p');
+  const node = new RemoteSessionNode(g[0]);
+  assert.ok(String((node.tooltip as any).value ?? node.tooltip).includes('/w/p'));
+  assert.strictEqual(groupServerBundles([BUNDLES[0]])[0].projectPath, undefined);
+});

@@ -160,7 +160,9 @@ export class RemoteSessionNode extends vscode.TreeItem {
     const when = group.versions[0]?.timestamp ?? '';
     const tagged = group.taggedCount ? ` · ${group.taggedCount} tagged` : '';
     this.description = `${group.sessionPrefix} · ${when}${tagged}${group.diverged ? ' · ⑂' : ''}`;
-    const extra: [string, string][] = [['Versions', String(group.versions.length)]];
+    const extra: [string, string][] = [];
+    if (group.projectPath) { extra.push(['Original folder', group.projectPath]); }
+    extra.push(['Versions', String(group.versions.length)]);
     if (group.taggedCount) {
       extra.push(['Tagged versions', `${group.taggedCount} (${formatSize(group.taggedSize)})`]);
     }

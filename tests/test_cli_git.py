@@ -29,6 +29,7 @@ def test_git_push_list_pull_memory_delete(home, tmp_path, git_remote):
     insp = clone(git_remote, tmp_path / "insp")
     meta = json.loads(next((insp / "projA").glob("*.meta.json")).read_text())
     assert meta["device"] == "laptop" and meta["session_name"] == "Login bug fix" and meta["client_version"]
+    assert meta["project_path"] == "/home/u/projA"      # 0.8.6: original folder, git parity
     subject = subprocess.run(["git", "log", "-1", "--format=%s"], cwd=insp, capture_output=True, text=True).stdout
     body = subprocess.run(["git", "log", "-1", "--format=%b"], cwd=insp, capture_output=True, text=True).stdout
     log_all = subprocess.run(["git", "log", "--format=%s"], cwd=insp, capture_output=True, text=True).stdout
@@ -37,6 +38,7 @@ def test_git_push_list_pull_memory_delete(home, tmp_path, git_remote):
     listing = run_cli(home, "sync-list", "--repo", git_remote).stdout
     assert "Found 1 bundle" in listing and "[laptop]" in listing and "Login bug fix" in listing
     assert "— projA" in listing
+    assert "    path: /home/u/projA" in listing
 
     other = tmp_path / "homeB"
     other.mkdir()

@@ -110,3 +110,50 @@ def test_sharing_context_reads_user_prompts(client, make_user):
                       data={"session_prefix": SID[:8], "project": "p", "share_with": "eve"}).json()["share_id"]
     out = client.post(f"/api/sharing/{sid}/apply", headers=eve).json()["claude_md_content"]
     assert "Fix the login bug please" in out
+
+
+def test_project_path_sent_and_backfilled(client, make_user):
+    """0.8.6: original working folder per version — sent by new clients, read once from old bundles."""
+    bob = make_user("bob")
+    push(client, bob, "p", "20260101-000001", data=bundle(cwd="/home/u/old proj"))           # old client
+    push(client, bob, "p", "20260101-000002", project_path="/home/u/My  Proj\n", device="lap")
+    enc = client.post("/api/sessions/push", headers=bob,
+                      data={"project": "p", "filename": f"{SID}_20260101-000003.bundle.gz.enc"},
+                      files={"file": ("x", b"ENCRYPTED", "application/octet-stream")})
+    assert enc.status_code == 200
+    rows = {b["filename"][37:52]: b for b in client.get("/api/sessions", headers=bob).json()["bundles"]}
+    assert rows["20260101-000001"]["project_path"] == "/home/u/old proj"
+    assert rows["20260101-000002"]["project_path"] == "/home/u/My  Proj"   # spaces kept, newline dropped
+    assert rows["20260101-000003"]["project_path"] == ""                   # encrypted: unknown
+    # The scan result is cached in the sidecar (not rescanned on every list)
+    old = next(p for p in DATA_DIR.rglob("*000001.bundle.gz.meta.json"))
+    cached = json.loads(old.read_text())
+    assert cached["project_path"] == "/home/u/old proj" and cached["project_path_scanned"] == "64MB"
+    old.write_text(json.dumps({**cached, "project_path": "/cached"}))
+    rows = {b["filename"][37:52]: b for b in client.get("/api/sessions", headers=bob).json()["bundles"]}
+    assert rows["20260101-000001"]["project_path"] == "/cached"
+
+
+def test_scan_project_path_unescapes_windows_paths(tmp_path):
+    f = tmp_path / f"{SID}_20260101-000001.bundle.gz"
+    f.write_bytes(bundle(cwd="C:\\Users\\u\\proj"))
+    assert storage.scan_project_path(f) == "C:\\Users\\u\\proj"
+
+
+def test_scan_project_path_far_in_and_across_chunks(tmp_path):
+    """The first cwd may come after tens of MB (big file-history entries) and span two read chunks."""
+    f = tmp_path / f"{SID}_20260101-000001.bundle.gz"
+    pad = 1024 * 1024 - 19          # '"cwd"' starts 5 bytes before the 6 MB chunk border
+    head = '{"x": "' + "a" * pad + '", "cwd": "/home/u/far away"}'
+    body = ("[" + '"' + "b" * (5 * 1024 * 1024) + '",' + head + "]").encode()
+    assert body.index(b'"cwd"') == 6 * 1024 * 1024 - 5
+    f.write_bytes(gzip.compress(body))
+    assert storage.scan_project_path(f) == "/home/u/far away"
+
+
+def test_project_path_rescanned_when_the_scan_limit_grew(client, make_user):
+    bob = make_user("bob")
+    push(client, bob, "p", "20260101-000001", data=bundle(cwd="/home/u/late"))
+    side = DATA_DIR / "sessions" / "bob" / "p" / f"{SID}_20260101-000001.bundle.gz.meta.json"
+    side.write_text(json.dumps({"project_path": "", "project_path_scanned": "1"}))   # missed by an older scan
+    assert client.get("/api/sessions", headers=bob).json()["bundles"][0]["project_path"] == "/home/u/late"

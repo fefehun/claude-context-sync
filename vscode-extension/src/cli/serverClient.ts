@@ -25,6 +25,7 @@ export interface ServerBundle {
   parent?: string;
   diverged?: boolean;
   backup?: boolean;
+  project_path?: string;   // original working folder (0.8.6 servers)
 }
 
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -110,6 +111,7 @@ export function groupServerBundles(bundles: ServerBundle[]): BundleGroup[] {
         taggedSize: tagged.reduce((n, b) => n + (b.size || 0), 0),
         diverged: items.some(b => !!b.diverged),
         latestIso: items[0].modified || '',
+        projectPath: items.find(b => b.project_path)?.project_path || undefined,
         versions
       }
     });

@@ -59,7 +59,7 @@ def _normalize(entry: Dict) -> Dict:
     """Common version dict for both backends."""
     entry.setdefault("session_id", entry["filename"].split("_", 1)[0])
     entry.setdefault("session_prefix", entry["filename"][:8])
-    for k in ("device", "session_name", "client_version", "tag", "tagged_at", "parent", "project"):
+    for k in ("device", "session_name", "client_version", "tag", "tagged_at", "parent", "project", "project_path"):
         entry[k] = entry.get(k) or ""
     for flag in ("diverged", "backup"):
         d = entry.get(flag)
@@ -227,6 +227,7 @@ def group_versions(versions: List[Dict]) -> List[Dict]:
             "project": vs[0]["project"],
             "device": vs[0]["device"],
             "session_name": next((v["session_name"] for v in vs if v["session_name"]), ""),
+            "project_path": next((v["project_path"] for v in vs if v["project_path"]), ""),
             "versions": vs,
             "tagged": len(tagged),
             "tagged_size": sum(v.get("size", 0) for v in tagged),

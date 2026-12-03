@@ -92,7 +92,8 @@ def push_bundle(bundle_path: Path, project: str, metadata: Optional[dict] = None
     except ImportError:
         raise RuntimeError("requests library required for server mode: pip install requests")
     form = {"project": project, "filename": bundle_path.name}
-    for key in ("device", "session_name", "session_id", "client_version", "parent", "diverged", "tag", "backup"):
+    for key in ("device", "session_name", "session_id", "client_version", "parent", "diverged", "tag", "backup",
+                "project_path"):
         if metadata and metadata.get(key):
             form[key] = str(metadata[key])
     # Streamed multipart body (0.8.3): requests' files= builds the whole body in
