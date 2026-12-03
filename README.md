@@ -723,7 +723,7 @@ claude-sync sync-pull [SESSION_ID_PREFIX] [--bundle-file FILE | --tag TEXT | --l
 | `--copy-label TEXT` | With `--as-copy`: the label to append to the title |
 | `--force` | Overwrite the local session (a local backup is kept in the project's `backups/` folder) |
 | `--no-overwrite` | Default behaviour since 0.8.0 (kept for compatibility) |
-| `--project-path` | Local project path on this device (default: current directory) |
+| `--project-path` | Local project path on this device (default: current directory — the CLI does not pick the session's original folder automatically; `sync-list` shows it as `path:`, pass it here) |
 | `--repo` | Git repository URL (Git mode) |
 | `--auto` | Non-interactive mode — no prompts, errors logged to `hook.log` |
 | `--verbose` | Write detailed steps to `~/.claude-context-sync/logs/app.log` |
@@ -1176,7 +1176,7 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 
 ### v0.8.6 (fork, server + CLI + extension)
 - [x] Every version records the session's original working folder (`project_path`): sent on push (server and Git mode), read once from older bundles by the server; shown by `sync-list` (`path:`) and in the Remote hover
-- [x] Pull uses it: if that folder exists on this machine it is the default target, even when Claude never ran there before (0.8.5 only found folders known to the local Claude projects)
+- [x] The VS Code extension's Pull / Pull as Copy uses it: unless the session already exists on this machine (then its current folder wins), the original folder is the default target if it exists here, even when Claude never ran there before (0.8.5 only found folders known to the local Claude projects). The CLI `sync-pull` is unchanged: it still imports into the current directory unless `--project-path` is given (`sync-list` shows the original folder as `path:`)
 
 ### v0.8.5 (fork, extension only)
 - [x] Pull (and Pull as Copy) defaults to the session's original folder: its existing local folder, else the only local project with the remote project's name; several matches -> choose; the folder open in VS Code only as the last fallback
