@@ -10,6 +10,7 @@ import { withCliProgress } from '../ui/progressReporter';
 import { BundleGroup, latestVersion } from '../types';
 import { configGroups, findLocalSession } from '../config/claudeDirs';
 import { getTransferTimeoutMs } from '../config/settings';
+import { findOriginalFolder } from '../cli/originalFolder';
 
 function getWorkspacePath(): string | undefined {
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -93,6 +94,21 @@ async function askProjectPath(
 
   // "Use current folder" or "Import anyway"
   return currentWorkspace;
+}
+
+/** Several local folders with the remote project's name: choose one (or another folder). */
+async function pickFolder(candidates: string[], name: string, workspace?: string): Promise<string | undefined> {
+  const items = candidates.map(c => ({ label: `$(folder) ${lastSegment(c)}`, description: c, value: c,
+    detail: c === workspace ? 'open in VS Code' : '' }));
+  items.push({ label: '$(folder-opened) Choose a folder…', description: '', value: '', detail: '' });
+  const picked = await vscode.window.showQuickPick(items, {
+    title: `Claude Sync: Several local folders are named "${name}" — pull into which one?`
+  });
+  if (!picked) { return undefined; }
+  if (picked.value) { return picked.value; }
+  const uris = await vscode.window.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, canSelectMany: false,
+    title: `Select the project folder for "${name}"` });
+  return uris?.[0]?.fsPath;
 }
 
 export function registerPullCommand(
@@ -220,11 +236,20 @@ export function registerPullCommand(
         }
       }
 
-      // Determine target project path, with mismatch detection
+      // Target folder (0.8.5): the session's ORIGINAL folder on this machine by
+      // default — where it already is, else the only local project with the
+      // remote project's name; the folder open in VS Code only if none is found.
       const workspacePath = getWorkspacePath();
       let targetProjectPath = workspacePath;
+      const original = findOriginalFolder(fullSessionId || sessionPrefix, bundleProjectFolder);
 
-      if (bundleProjectFolder && workspacePath) {
+      if (original.folder) {
+        targetProjectPath = original.folder;
+      } else if (original.candidates.length > 1) {
+        const chosen = await pickFolder(original.candidates, bundleProjectFolder ?? '', workspacePath);
+        if (chosen === undefined) { return; }
+        targetProjectPath = chosen;
+      } else if (bundleProjectFolder && workspacePath) {
         const matches = bundleMatchesWorkspace(bundleProjectFolder, workspacePath);
         if (!matches) {
           const chosen = await askProjectPath(bundleProjectFolder, workspacePath);
@@ -306,7 +331,7 @@ export function registerPullCommand(
             });
           }
           const whereMsg = targetProjectPath
-            ? ` into "${lastSegment(targetProjectPath)}"`
+            ? ` into "${targetProjectPath}"`
             : '';
           vscode.window.showInformationMessage(
             `Claude Sync: Session pulled${whereMsg}. Open that project folder in Claude Code to resume it.`

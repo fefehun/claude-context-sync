@@ -11,6 +11,7 @@ import { getServerUrl, getDefaultRepo, getTransferTimeoutMs, isEncryptionEnabled
 import { configGroups } from '../config/claudeDirs';
 import { SessionIndexEntry } from '../types';
 import { statusSummary } from '../tree/syncStatus';
+import { findOriginalFolder } from '../cli/originalFolder';
 
 function getWorkspacePath(): string | undefined {
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -244,7 +245,8 @@ export function registerPushCommand(
             { modal: true }, PUSH, COPY);
           if (answer === PUSH) { return pushOne(sessionId, tag, true); }
           if (answer === COPY && latest[1]) {
-            const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+            // the copy goes next to the local session (its original folder)
+            const folder = findOriginalFolder(sessionId).folder ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
             const pullArgs = ['sync-pull', sessionId.slice(0, 8), '--bundle-file', latest[1], '--as-copy',
               '--copy-label', who];
             if (folder) { pullArgs.push('--project-path', folder); }

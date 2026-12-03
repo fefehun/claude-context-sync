@@ -6,7 +6,7 @@
 
 **Claude Context Sync** is a CLI tool that exports and imports Claude Code sessions between devices. It solves the problem of absolute path differences between machines using a smart path-transformation system.
 
-**Current version: 0.8.4** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
+**Current version: 0.8.5** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
 
 **Features:**
 - Full session transfer: messages, file-history, and todos
@@ -59,7 +59,7 @@ The extension includes the CLI bundled inside — no Python or pip installation 
   - Remote: Not on this machine, Newer than local, Tagged, Diverged, From this device, From other devices, Saved before overwrite, Large (combines with the text filter)
   - "Large" uses the `largeSessionMB` setting (default 100)
 - **Remote Bundles panel** — sessions stored on the central server or in your Git repo, labeled "device · session name"; group **by device** or by project, **filter** (name, device, project, ID) and **sort** (latest / name / size); delete a session or a single version
-- **Push / Pull buttons** — push one session, a whole project, or **Push All** (every changed session; the confirmation shows the counts first, e.g. "3 never pushed, 1 changed, 4 up to date"); **Push with Tag…** (right-click) tags the pushed version; pull never overwrites a local session unless you confirm: **Save my local state first, then overwrite** (recommended), **Import as copy**, or overwrite
+- **Push / Pull buttons** — push one session, a whole project, or **Push All** (every changed session; the confirmation shows the counts first, e.g. "3 never pushed, 1 changed, 4 up to date"); **Push with Tag…** (right-click) tags the pushed version; pull goes into the session's **original folder** by default (where the session already is on this machine, else the local project with the same name as the remote "Project:"; asks if several match, the open folder is used only when none is found); it never overwrites a local session unless you confirm: **Save my local state first, then overwrite** (recommended), **Import as copy**, or overwrite
 - **Tags** — right-click a remote version: **Tag & Keep…**, **Remove Tag**, **Pull as Copy**; tagged versions show 📌, parallel versions ⑂
 - **Hover** — the same labeled tooltip everywhere: Session name, Device (remote only), Project, Session ID, Modified
 - **Backup history** — view and restore previous backups of any session by date
@@ -1173,6 +1173,9 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 - [x] VSCode extension: restarts watcher daemon on activation when `autoSync` was ON
 - [x] Docker support for the central server (Dockerfile + docker-compose.yml)
 - [x] Admin web dashboard at `/admin/` with session management and sharing overview
+
+### v0.8.5 (fork, extension only)
+- [x] Pull (and Pull as Copy) defaults to the session's original folder: its existing local folder, else the only local project with the remote project's name; several matches -> choose; the folder open in VS Code only as the last fallback
 
 ### v0.8.4 (fork, extension + CLI only)
 - [x] Sync status of every local session (never pushed / changed / up to date / newer on remote / diverged), in the row, the hover and as counts on project rows; `claude-sync list` prints `Size:` and `Sync:` (this machine's last push/pull, no network)

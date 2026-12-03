@@ -4,6 +4,7 @@ import { RemoteTreeProvider, RemoteSort } from '../tree/remoteTreeProvider';
 import { RemoteSessionNode, RemoteVersionNode, formatSize } from '../tree/treeNodes';
 import { getServerUrl, getTransferTimeoutMs } from '../config/settings';
 import { latestVersion } from '../types';
+import { findOriginalFolder } from '../cli/originalFolder';
 
 /**
  * Remote Bundles panel commands: delete a session / a version, filter, sort.
@@ -102,7 +103,10 @@ export function registerRemoteCommands(
         ? { prefix: node.sessionPrefix, v: node.version }
         : node instanceof RemoteSessionNode ? { prefix: node.group.sessionPrefix, v: latestVersion(node.group.versions) } : undefined;
       if (!target?.v) { return; }
-      const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      const group = node instanceof RemoteSessionNode ? node.group
+        : remoteTree.getGroups().find(g => g.sessionPrefix === target.prefix);
+      const folder = findOriginalFolder(group?.sessionId || target.prefix, group?.projectFolder).folder
+        ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
       const args = ['sync-pull', target.prefix, '--bundle-file', target.v.filename, '--as-copy',
         '--copy-label', target.v.tag || target.v.device || 'remote'];
       if (folder) { args.push('--project-path', folder); }

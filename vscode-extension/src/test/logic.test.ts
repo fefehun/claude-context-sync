@@ -280,3 +280,39 @@ test('local panel: filter + counts on project rows', async () => {
   p.setPreset('uptodate');
   assert.ok(String((p.getChildren() as any[])[0].label).includes('No sessions match'));
 });
+
+// ── 0.8.5: pull defaults to the session's original folder ────────────────
+import { findOriginalFolder, cwdOfSessionFile } from '../cli/originalFolder';
+
+test('original folder: existing session, then unique project name, else candidates', () => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ccs-orig-'));
+  const cfg = path.join(root, '.claude');
+  const work = (n: string) => { const d = path.join(root, 'ws', n); fs.mkdirSync(d, { recursive: true }); return d; };
+  const proj = (folder: string, sid: string, cwd: string) => {
+    const d = path.join(cfg, 'projects', folder.replace(/[^a-zA-Z0-9]/g, '-'));
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, `${sid}.jsonl`), JSON.stringify({ type: 'user', cwd, message: { content: 'x' } }) + '\n');
+  };
+  settings['claudeDirs'] = [cfg];
+  const alpha = work('alpha'); const beta1 = work('beta'); const beta2 = path.join(root, 'other', 'beta');
+  fs.mkdirSync(beta2, { recursive: true });
+  proj(alpha, 'aaaaaaaa-0000-0000-0000-000000000001', alpha);
+  proj(beta1, 'bbbbbbbb-0000-0000-0000-000000000001', beta1);
+  proj(beta2, 'bbbbbbbb-0000-0000-0000-000000000002', beta2);
+  // 1. the session exists here -> its folder (whatever the remote name says)
+  assert.deepStrictEqual(findOriginalFolder('aaaaaaaa-0000-0000-0000-000000000001', 'zzz').folder, alpha);
+  assert.strictEqual(findOriginalFolder('aaaaaaaa', 'zzz').source, 'existing');
+  // 2. new session, one local project named "alpha" -> that folder
+  const byName = findOriginalFolder('cccccccc-0000-0000-0000-000000000001', 'alpha');
+  assert.strictEqual(byName.folder, alpha); assert.strictEqual(byName.source, 'name');
+  // 3. two local folders named "beta" -> no default, both offered
+  const two = findOriginalFolder('cccccccc-0000-0000-0000-000000000001', 'beta');
+  assert.strictEqual(two.folder, undefined); assert.deepStrictEqual(two.candidates, [beta1, beta2].sort());
+  // nothing matches
+  assert.deepStrictEqual(findOriginalFolder('cccccccc', 'nope'), { candidates: [] });
+  // pre-0.8.3 pulled sessions had backslash cwds on Linux
+  const f = path.join(root, 'bs.jsonl'); fs.writeFileSync(f, '{"cwd":"\\\\home\\\\u\\\\x"}\n');
+  assert.strictEqual(cwdOfSessionFile(f), path.sep === '/' ? '/home/u/x' : '\\home\\u\\x');
+  delete settings['claudeDirs'];
+});
