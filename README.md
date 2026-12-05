@@ -436,7 +436,7 @@ claude-sync-server/tools/fix-project-path.sh --data <host path of the data dir> 
 claude-sync-server/tools/fix-project-path.sh --data <host path> --session 52ea96aa --apply --move-folder --backup <host dir>
 ```
 
-`--all` instead of `--session` checks every session. `--apply` first saves all `.meta.json` sidecars as a `.tgz` into `--backup`. Stop the server before `--move-folder`. Paths are **host** paths (the script runs a temporary container with the server image).
+Bundles store paths under the pushing machine's projects folder in a normalized form (`${PROJECTS}/code-servers-ws`). `--set-var 'PROJECTS=D:\workspaces'` (the value configured on that machine) writes the real path instead (`D:\workspaces\code-servers-ws`), the same form a client sends. `--all` instead of `--session` checks every session. `--apply` first saves all `.meta.json` sidecars as a `.tgz` into `--backup`. Stop the server before `--move-folder`. Paths are **host** paths (the script runs a temporary container with the server image).
 
 ### Client setup
 

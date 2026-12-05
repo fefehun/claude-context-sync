@@ -115,3 +115,32 @@ def test_correct_client_path_is_kept(tmp_path):
     s = fpp.run(data, None, apply=True, move_folder=True, out=quiet)
     assert s["fixed"] == 0 and s["unchanged"] == 1 and s["moved"] == 0
     assert json.loads((f.parent / (f.name + ".meta.json")).read_text())["project_path"] == "D:\\workspaces\\code-servers-ws"
+
+
+def test_set_var_turns_a_normalized_path_into_the_real_one(tmp_path):
+    assert fpp.expand("${PROJECTS}/code-servers-ws", {"PROJECTS": "D:\\workspaces"}) == "D:\\workspaces\\code-servers-ws"
+    assert fpp.expand("${PROJECTS}/a/b", {"PROJECTS": "D:\\workspaces\\"}) == "D:\\workspaces\\a\\b"
+    assert fpp.expand("${PROJECTS}/a", {"PROJECTS": "/home/u/ws"}) == "/home/u/ws/a"
+    assert fpp.expand("${HOME}/a", {"PROJECTS": "D:\\x"}) == "${HOME}/a"                    # other variable: kept
+    assert fpp.expand("/plain/path", {"PROJECTS": "D:\\x"}) == "/plain/path"
+
+    data = tmp_path / "data"
+    f = put(data, "scratch-2026-09-17-52ea96", f"{SID}_20261201-000000.bundle.gz",
+            bundle(["C:\\Users\\u\\scratch-2026-09-17-52ea96", "${PROJECTS}/code-servers-ws"],
+                   "D--workspaces-code-servers-ws"),
+            {"project_path": "C:\\Users\\u\\scratch-2026-09-17-52ea96"})
+    lines = []
+    s = fpp.run(data, None, apply=False, move_folder=True, out=lines.append, variables={"PROJECTS": "D:\\workspaces"})
+    assert s["fixed"] == 1 and s["moved"] == 1
+    assert any("-> D:\\workspaces\\code-servers-ws" in l for l in lines)
+    fpp.run(data, None, apply=True, move_folder=True, out=quiet, variables={"PROJECTS": "D:\\workspaces"})
+    meta = json.loads((data / "sessions/u/code-servers-ws" / (f.name + ".meta.json")).read_text())
+    assert meta["project_path"] == "D:\\workspaces\\code-servers-ws"
+
+
+def test_cli_rejects_a_bad_set_var(tmp_path):
+    import pytest
+    with pytest.raises(SystemExit):
+        fpp.main([str(tmp_path), "--all", "--set-var", "projects=D:\\x"])
+    with pytest.raises(SystemExit):
+        fpp.main([str(tmp_path), "--all", "--set-var", "PROJECTS"])

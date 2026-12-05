@@ -22,7 +22,7 @@ It then (only with --apply):
 Bundles themselves are never modified. Encrypted bundles are skipped.
 
 Usage (normally through fix-project-path.sh, inside a container):
-  python fix_project_path.py DATA_DIR (--session PREFIX | --all) [--apply] [--move-folder]
+  python fix_project_path.py DATA_DIR (--session PREFIX | --all) [--set-var NAME=VALUE ...] [--apply] [--move-folder]
 Output: one line per bundle, then a summary. Exit code 0 = ok, 1 = error.
 """
 
@@ -63,6 +63,22 @@ def matches(cwd: str, dir_name: str) -> bool:
         return True
     m = re.match(r"^\$\{[A-Z_]+\}[\\/](.+)$", cwd)     # normalized: ${PROJECTS}/rel
     return bool(m) and dir_name.endswith("-" + encode_dir(m.group(1)))
+
+
+def expand(path: str, variables: dict) -> str:
+    """
+    Replace ${NAME} with the value given for it (--set-var NAME=VALUE), so a
+    normalized cwd like ${PROJECTS}/code-servers-ws becomes the real path of the
+    pushing machine. A Windows value (drive letter or backslash) gives a Windows path.
+    """
+    out, windows = path, False
+    for name, value in (variables or {}).items():
+        token = "${" + name + "}"
+        if token in out:
+            v = value.rstrip("\\/")
+            out = out.replace(token, v)
+            windows = windows or bool(re.match(r"^[A-Za-z]:", v)) or "\\" in v
+    return out.replace("/", "\\") if windows else out
 
 
 def folder_name(cwd: str) -> str:
@@ -144,7 +160,7 @@ def find_bundles(data: Path, prefix):
                     yield user.name, proj, f
 
 
-def run(data: Path, prefix, apply=False, move_folder=False, out=print) -> dict:
+def run(data: Path, prefix, apply=False, move_folder=False, out=print, variables=None) -> dict:
     stats = {"bundles": 0, "fixed": 0, "unchanged": 0, "no_match": 0, "encrypted": 0, "moved": 0}
     moves = {}      # (user, session_id) -> new folder name
     for user, proj, f in list(find_bundles(data, prefix)):
@@ -160,6 +176,8 @@ def run(data: Path, prefix, apply=False, move_folder=False, out=print) -> dict:
         # (it is the real, not normalized, path of the pushing machine)
         if meta.get("project_path") and matches(meta["project_path"], project_dir_name(pp)):
             real = meta["project_path"]
+        elif real is not None:
+            real = expand(real, variables)
         if real is None:
             stats["no_match"] += 1
             out(f"NO MATCH        {user}/{proj.name}/{f.name}  (project dir {project_dir_name(pp) or '?'}, "
@@ -209,13 +227,23 @@ def main(argv=None) -> int:
     g.add_argument("--session", help="session id or its prefix (at least 8 characters)")
     g.add_argument("--all", action="store_true")
     ap.add_argument("--apply", action="store_true", help="write the changes (default: dry run)")
+    ap.add_argument("--set-var", action="append", default=[], metavar="NAME=VALUE",
+                    help="value of a path variable on the pushing machine, e.g. PROJECTS=D:\\workspaces "
+                         "(turns ${PROJECTS}/x into D:\\workspaces\\x); repeatable")
     ap.add_argument("--move-folder", action="store_true",
                     help="also move the session's versions into the project folder named after the real folder")
     a = ap.parse_args(argv)
     if a.session is not None and len(a.session) < 8:
         ap.error("--session needs at least 8 characters")
+    variables = {}
+    for item in a.set_var:
+        name, sep, value = item.partition("=")
+        if not sep or not re.match(r"^[A-Z_]+$", name) or not value:
+            ap.error(f"--set-var needs NAME=VALUE (NAME in capitals), got {item!r}")
+        variables[name] = value
     try:
-        run(Path(a.data_dir), None if a.all else a.session, apply=a.apply, move_folder=a.move_folder)
+        run(Path(a.data_dir), None if a.all else a.session, apply=a.apply, move_folder=a.move_folder,
+            variables=variables)
         return 0
     except Exception as e:
         print(f"ERROR {type(e).__name__}: {e}", file=sys.stderr)
