@@ -156,6 +156,10 @@ def run(data: Path, prefix, apply=False, move_folder=False, out=print) -> dict:
         cwds, pp = scan_bundle(f)
         real = choose(cwds, pp)
         meta = read_meta(f)
+        # the path the client sent already belongs to the project folder: keep it
+        # (it is the real, not normalized, path of the pushing machine)
+        if meta.get("project_path") and matches(meta["project_path"], project_dir_name(pp)):
+            real = meta["project_path"]
         if real is None:
             stats["no_match"] += 1
             out(f"NO MATCH        {user}/{proj.name}/{f.name}  (project dir {project_dir_name(pp) or '?'}, "

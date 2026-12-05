@@ -104,3 +104,14 @@ def test_cwd_across_read_chunks_and_far_in(tmp_path):
                 bundle(["C:\\tmp\\scratch", real], "D--workspaces-code-servers-ws", pad=pad), {})
         cwds, pp = fpp.scan_bundle(f)
         assert cwds == ["C:\\tmp\\scratch", real] and pp.endswith("D--workspaces-code-servers-ws"), pad
+
+
+def test_correct_client_path_is_kept(tmp_path):
+    """A raw path the client sent that already matches the project folder is not replaced by a ${...} form."""
+    data = tmp_path / "data"
+    f = put(data, "code-servers-ws", f"{SID}_20261201-000000.bundle.gz",
+            bundle(["${PROJECTS}/code-servers-ws"], "D--workspaces-code-servers-ws"),
+            {"project_path": "D:\\workspaces\\code-servers-ws"})
+    s = fpp.run(data, None, apply=True, move_folder=True, out=quiet)
+    assert s["fixed"] == 0 and s["unchanged"] == 1 and s["moved"] == 0
+    assert json.loads((f.parent / (f.name + ".meta.json")).read_text())["project_path"] == "D:\\workspaces\\code-servers-ws"
