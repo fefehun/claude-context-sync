@@ -425,6 +425,19 @@ docker exec <backup container> python nas_backup.py restore 2026-12-03 /dir   # 
 
 To restore the server: stop it, copy a day folder's content into its (empty) data directory, start it.
 
+#### 6. Repair a session's original folder (server side)
+
+Clients take a session's folder from the **first** `cwd` recorded in it. A session that was started elsewhere (e.g. without a project, in a temporary scratch folder) and moved later into its real folder then shows the wrong "Project:" and original folder. `claude-sync-server/tools/fix-project-path.sh` repairs this on the server, without touching the clients: it reads each bundle completely (streamed), takes the session's Claude project folder from the bundle's metadata (`.../projects/D--workspaces-code-servers-ws`) and picks the `cwd` that matches it (normalized ones like `${PROJECTS}/code-servers-ws` match by their relative part). Bundles are never modified; encrypted bundles and bundles without a matching `cwd` are left unchanged.
+
+```bash
+# dry run (default): only shows what would change
+claude-sync-server/tools/fix-project-path.sh --data <host path of the data dir> --session 52ea96aa
+# write project_path into the .meta.json sidecars (+ move the versions into the right project folder)
+claude-sync-server/tools/fix-project-path.sh --data <host path> --session 52ea96aa --apply --move-folder --backup <host dir>
+```
+
+`--all` instead of `--session` checks every session. `--apply` first saves all `.meta.json` sidecars as a `.tgz` into `--backup`. Stop the server before `--move-folder`. Paths are **host** paths (the script runs a temporary container with the server image).
+
 ### Client setup
 
 On every machine (CLI):
@@ -1206,6 +1219,9 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 - [x] VSCode extension: restarts watcher daemon on activation when `autoSync` was ON
 - [x] Docker support for the central server (Dockerfile + docker-compose.yml)
 - [x] Admin web dashboard at `/admin/` with session management and sharing overview
+
+### Server: repair tool for the original folder (fork)
+- [x] `tools/fix-project-path.sh`: picks a session's real folder from the bundle (the `cwd` matching its Claude project folder) instead of the first `cwd`; dry run by default, backup of the sidecars, optional move into the right project folder
 
 ### Server: NAS backup (fork)
 - [x] Nightly complete, unencrypted backup of the server data to an SMB share: one folder per day, unchanged files as hard links, 7 daily / 4 weekly / 6 monthly kept, read-only source, `restore` command; status on the admin dashboard
