@@ -360,3 +360,33 @@ test('remote groups carry the original path (server + git sidecar) and the hover
   assert.ok(String((node.tooltip as any).value ?? node.tooltip).includes('/w/p'));
   assert.strictEqual(groupServerBundles([BUNDLES[0]])[0].projectPath, undefined);
 });
+
+// ── 0.8.7: our tree buttons never act on other extensions' tree items ────────
+import { isForeignArg } from '../commands/nodeGuard';
+import { ProjectNode } from '../tree/treeNodes';
+
+test('every item menu entry is scoped to our own view (no buttons in other extensions\' trees)', () => {
+  const pkg = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'package.json'), 'utf8'));
+  const local = new Set(['session', 'project', 'backup', 'backupActive']);
+  for (const item of pkg.contributes.menus['view/item/context']) {
+    const m = /^view == (claudeSyncLocal|claudeSyncRemote) && \((.+)\)$/.exec(item.when);
+    assert.ok(m, `unscoped: ${item.command} when "${item.when}"`);
+    const values = [...m![2].matchAll(/viewItem (?:==|=~) \/?\^?([A-Za-z]+)/g)].map(x => x[1]);
+    assert.ok(values.length > 0);
+    for (const v of values) {
+      assert.strictEqual(m![1], local.has(v) ? 'claudeSyncLocal' : 'claudeSyncRemote', `${item.command}: ${v}`);
+    }
+  }
+  for (const item of pkg.contributes.menus['view/title']) {
+    assert.ok(/view == claudeSync(Local|Remote)/.test(item.when), `unscoped title: ${item.command}`);
+  }
+});
+
+test('a foreign tree item is not treated like "no argument"', () => {
+  const ours = new ProjectNode('-home-u-app', [], '');
+  const foreign = { contextValue: 'project', label: 'TS Recall project' };   // another extension's node
+  assert.strictEqual(isForeignArg(undefined, ProjectNode), false);            // Command Palette
+  assert.strictEqual(isForeignArg(ours, ProjectNode), false);
+  assert.strictEqual(isForeignArg(foreign, ProjectNode), true);
+  assert.strictEqual(isForeignArg('x', ProjectNode, SessionNode), true);
+});

@@ -2,7 +2,7 @@
   "name": "claude-context-sync",
   "displayName": "Claude Context Sync (fefehun)",
   "description": "Sync Claude Code sessions between machines via a self-hosted server or Git — with device and session names",
-  "version": "0.8.6",
+  "version": "0.8.7",
   "publisher": "fefehun",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -368,52 +368,52 @@
       "view/item/context": [
         {
           "command": "claudeContextSync.push",
-          "when": "viewItem == session",
+          "when": "view == claudeSyncLocal && (viewItem == session)",
           "group": "inline"
         },
         {
           "command": "claudeContextSync.pushProject",
-          "when": "viewItem == project",
+          "when": "view == claudeSyncLocal && (viewItem == project)",
           "group": "inline"
         },
         {
           "command": "claudeContextSync.pull",
-          "when": "viewItem == remoteSession || viewItem =~ /^remoteVersion/",
+          "when": "view == claudeSyncRemote && (viewItem == remoteSession || viewItem =~ /^remoteVersion/)",
           "group": "inline"
         },
         {
           "command": "claudeContextSync.deleteRemoteSession",
-          "when": "viewItem == remoteSession",
+          "when": "view == claudeSyncRemote && (viewItem == remoteSession)",
           "group": "inline"
         },
         {
           "command": "claudeContextSync.deleteRemoteVersion",
-          "when": "viewItem =~ /^remoteVersion/",
+          "when": "view == claudeSyncRemote && (viewItem =~ /^remoteVersion/)",
           "group": "inline"
         },
         {
           "command": "claudeContextSync.pushWithTag",
-          "when": "viewItem == session",
+          "when": "view == claudeSyncLocal && (viewItem == session)",
           "group": "1_push@1"
         },
         {
           "command": "claudeContextSync.tagVersion",
-          "when": "viewItem == remoteSession || viewItem =~ /^remoteVersion/",
+          "when": "view == claudeSyncRemote && (viewItem == remoteSession || viewItem =~ /^remoteVersion/)",
           "group": "1_tag@1"
         },
         {
           "command": "claudeContextSync.untagVersion",
-          "when": "viewItem == remoteVersionTagged",
+          "when": "view == claudeSyncRemote && (viewItem == remoteVersionTagged)",
           "group": "1_tag@2"
         },
         {
           "command": "claudeContextSync.pullAsCopy",
-          "when": "viewItem == remoteSession || viewItem =~ /^remoteVersion/",
+          "when": "view == claudeSyncRemote && (viewItem == remoteSession || viewItem =~ /^remoteVersion/)",
           "group": "2_pull@1"
         },
         {
           "command": "claudeContextSync.restoreBackup",
-          "when": "viewItem == backup || viewItem == backupActive",
+          "when": "view == claudeSyncLocal && (viewItem == backup || viewItem == backupActive)",
           "group": "inline"
         }
       ]

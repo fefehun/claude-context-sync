@@ -6,7 +6,7 @@
 
 **Claude Context Sync** is a CLI tool that exports and imports Claude Code sessions between devices. It solves the problem of absolute path differences between machines using a smart path-transformation system.
 
-**Current version: 0.8.6** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
+**Current version: 0.8.7** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
 
 **Features:**
 - Full session transfer: messages, file-history, and todos
@@ -1219,6 +1219,9 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 - [x] VSCode extension: restarts watcher daemon on activation when `autoSync` was ON
 - [x] Docker support for the central server (Dockerfile + docker-compose.yml)
 - [x] Admin web dashboard at `/admin/` with session management and sharing overview
+
+### v0.8.7 (fork, extension only)
+- [x] Fix: the extension's row buttons (e.g. "Push All Sessions of This Project") also appeared in other extensions' tree views on items with the same type name; every item menu is now limited to the extension's own Local / Remote panels, and the commands ignore tree items that are not their own (a foreign item never falls through to "push all")
 
 ### Server: repair tool for the original folder (fork)
 - [x] `tools/fix-project-path.sh`: picks a session's real folder from the bundle (the `cwd` matching its Claude project folder) instead of the first `cwd`; dry run by default, backup of the sidecars, optional move into the right project folder

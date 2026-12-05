@@ -10,6 +10,7 @@ import { withCliProgress } from '../ui/progressReporter';
 import { BundleGroup, latestVersion } from '../types';
 import { configGroups, findLocalSession } from '../config/claudeDirs';
 import { getTransferTimeoutMs } from '../config/settings';
+import { isForeignArg } from './nodeGuard';
 import { findOriginalFolder } from '../cli/originalFolder';
 
 function getWorkspacePath(): string | undefined {
@@ -120,6 +121,7 @@ export function registerPullCommand(
 ): void {
   context.subscriptions.push(
     vscode.commands.registerCommand('claudeContextSync.pull', async (node?: RemoteSessionNode | RemoteVersionNode) => {
+      if (isForeignArg(node, RemoteSessionNode, RemoteVersionNode)) { return; }   // another extension's tree item
       let sessionPrefix: string | undefined;
       let bundleProjectFolder: string | undefined;
       let bundleProjectPath: string | undefined;   // original folder on the pushing machine (0.8.6)

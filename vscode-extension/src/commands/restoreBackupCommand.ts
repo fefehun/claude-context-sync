@@ -14,7 +14,7 @@ export function registerRestoreBackupCommand(
 ): void {
   context.subscriptions.push(
     vscode.commands.registerCommand('claudeContextSync.restoreBackup', async (node?: BackupNode) => {
-      if (!node) { return; }
+      if (!(node instanceof BackupNode)) { return; }   // none, or another extension's tree item
 
       const label = node.backup.timestampDisplay;
       const project = node.backup.projectFolder || '(root)';

@@ -11,6 +11,7 @@ import { getServerUrl, getDefaultRepo, getTransferTimeoutMs, isEncryptionEnabled
 import { configGroups } from '../config/claudeDirs';
 import { SessionIndexEntry } from '../types';
 import { statusSummary } from '../tree/syncStatus';
+import { isForeignArg } from './nodeGuard';
 import { findOriginalFolder } from '../cli/originalFolder';
 
 function getWorkspacePath(): string | undefined {
@@ -146,6 +147,7 @@ export function registerPushCommand(
 ): void {
   context.subscriptions.push(
     vscode.commands.registerCommand('claudeContextSync.push', async (node?: SessionNode) => {
+      if (isForeignArg(node, SessionNode)) { return; }   // another extension's tree item
       let sessionId: string | undefined;
 
       if (node instanceof SessionNode) {
@@ -196,6 +198,8 @@ export function registerPushCommand(
     vscode.commands.registerCommand('claudeContextSync.pushAll', () =>
       pushMany(runner, localTree, statusBar, outputChannel)),
     vscode.commands.registerCommand('claudeContextSync.pushProject', (node?: ProjectNode) => {
+      // a foreign argument must NOT fall through to "push all sessions"
+      if (isForeignArg(node, ProjectNode)) { return; }
       if (!(node instanceof ProjectNode)) {
         return pushMany(runner, localTree, statusBar, outputChannel);
       }
