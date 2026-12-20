@@ -23,12 +23,14 @@
 #                      named after its real folder (stop the server first)
 #   --backup HOST_DIR  required with --apply: the .meta.json sidecars are saved
 #                      there as a .tgz before anything is changed
+#   --gdrive HOST_DIR  the Google Drive mount folder (HOST path) when bundles were
+#                      offloaded to Drive (symlinks to /gdrive/...); mounted read-only
 #   --image IMAGE      image with Python 3 (default: ccsync-sync-server)
 #
 # Nothing is ever deleted and the bundles themselves are never modified.
 set -euo pipefail
 
-VARS=() ; DATA="" ; SESSION="" ; ALL=0 ; APPLY=0 ; MOVE=0 ; BACKUP="" ; IMAGE="ccsync-sync-server"
+VARS=() ; GDRIVE="" ; DATA="" ; SESSION="" ; ALL=0 ; APPLY=0 ; MOVE=0 ; BACKUP="" ; IMAGE="ccsync-sync-server"
 die() { echo "fix-project-path: $*" >&2; exit 2; }
 
 while [ $# -gt 0 ]; do
@@ -41,7 +43,8 @@ while [ $# -gt 0 ]; do
     --move-folder) MOVE=1; shift ;;
     --backup) BACKUP="${2:-}"; shift 2 ;;
     --image) IMAGE="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    --gdrive) GDRIVE="${2:-}"; shift 2 ;;
+    -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
   esac
 done
@@ -65,6 +68,7 @@ HELPER="$(cd "$(dirname "$0")" && pwd)/fix_project_path.py"
 SEL=(--all); [ -n "$SESSION" ] && SEL=(--session "$SESSION")
 ARGS=("${SEL[@]}" "${VARS[@]}"); [ "$APPLY" = 1 ] && ARGS+=(--apply); [ "$MOVE" = 1 ] && ARGS+=(--move-folder)
 MOUNT_MODE=ro; [ "$APPLY" = 1 ] && MOUNT_MODE=rw
+GD=(); [ -n "$GDRIVE" ] && GD=(--mount "type=bind,source=$GDRIVE,target=/gdrive,readonly,bind-propagation=rslave")
 
 if [ "$APPLY" = 1 ]; then
   TS="$(date +%Y%m%d-%H%M%S)"
@@ -77,5 +81,5 @@ fi
 
 # The helper is passed on stdin, so only the data directory is mounted.
 docker run --rm -i --label ccsync=1 --memory 512m --cpus 1 \
-  -v "$DATA":/data:"$MOUNT_MODE" \
+  -v "$DATA":/data:"$MOUNT_MODE" "${GD[@]}" \
   --entrypoint python "$IMAGE" - /data "${ARGS[@]}" < "$HELPER"

@@ -143,3 +143,22 @@ def test_restore_into_empty_folder_only(tmp_path):
         nb.restore(share, "2026-12-03", out, log=lambda *_: None)        # not empty
     with pytest.raises(SystemExit):
         nb.restore(share, "2026-01-01", tmp_path / "x", log=lambda *_: None)  # no such day
+
+
+def test_offloaded_bundles_are_backed_up_and_a_broken_link_fails_the_run(tmp_path):
+    import pytest
+    src, st = tmp_path / "data", nb.State(tmp_path / "state")
+    drive = tmp_path / "gdrive" / "sessions/u/p"
+    drive.mkdir(parents=True)
+    (drive / "old.bundle.gz").write_bytes(b"OLD" * 100)
+    write(src / "users.json", b"{}")
+    (src / "sessions/u/p").mkdir(parents=True)
+    (src / "sessions/u/p/old.bundle.gz").symlink_to(drive / "old.bundle.gz")    # offloaded to Drive
+    share = FakeShare()
+    s = nb.run_backup(share, src, st, D(2026, 12, 3), log=lambda *_: None)
+    assert s["sent_files"] == 2
+    assert bytes(share.files["2026-12-03/sessions/u/p/old.bundle.gz"][0]) == b"OLD" * 100   # the content, not a link
+    (drive / "old.bundle.gz").unlink()                                          # Drive mount down
+    with pytest.raises(IOError):
+        nb.run_backup(share, src, st, D(2026, 12, 4), log=lambda *_: None)
+    assert "2026-12-04" not in share.dirs

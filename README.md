@@ -425,7 +425,18 @@ docker exec <backup container> python nas_backup.py restore 2026-12-03 /dir   # 
 
 To restore the server: stop it, copy a day folder's content into its (empty) data directory, start it.
 
-#### 6. Repair a session's original folder (server side)
+#### 6. Offload older bundles to Google Drive (optional)
+
+When the server's disk is small, older bundles can live on Google Drive while the server keeps working unchanged. A `gdrive` sidecar container FUSE-mounts a Drive folder (rclone, service account) and shares the mount with the server and the backup containers (bind propagation `rshared` → `rslave`). `claude-sync-server/tools/offload-to-drive.sh` (run in the rclone image) then, for every bundle older than `MIN_AGE_DAYS` (default 7):
+
+1. uploads it to the Drive folder under the same relative path (modification time kept),
+2. verifies the copy (size + MD5),
+3. waits until it is visible through the mount,
+4. replaces the local file with a symlink to `/gdrive/<path>` (atomic rename).
+
+The server lists and serves the bundle through the symlink exactly as before; `.meta.json` sidecars and recent bundles stay local; a failed step leaves the local file as it is. Dry run by default, `--apply` moves. The NAS backup reads offloaded bundles through the mount (unchanged files are still hard links) and **fails** instead of skipping one when the mount is not reachable. Deleting a version on the server removes only the symlink; its copy on Drive stays.
+
+#### 7. Repair a session's original folder (server side)
 
 Clients take a session's folder from the **first** `cwd` recorded in it. A session that was started elsewhere (e.g. without a project, in a temporary scratch folder) and moved later into its real folder then shows the wrong "Project:" and original folder. `claude-sync-server/tools/fix-project-path.sh` repairs this on the server, without touching the clients: it reads each bundle completely (streamed), takes the session's Claude project folder from the bundle's metadata (`.../projects/D--workspaces-code-servers-ws`) and picks the `cwd` that matches it (normalized ones like `${PROJECTS}/code-servers-ws` match by their relative part). Bundles are never modified; encrypted bundles and bundles without a matching `cwd` are left unchanged.
 
@@ -436,7 +447,7 @@ claude-sync-server/tools/fix-project-path.sh --data <host path of the data dir> 
 claude-sync-server/tools/fix-project-path.sh --data <host path> --session 52ea96aa --apply --move-folder --backup <host dir>
 ```
 
-Bundles store paths under the pushing machine's projects folder in a normalized form (`${PROJECTS}/code-servers-ws`). `--set-var 'PROJECTS=D:\workspaces'` (the value configured on that machine) writes the real path instead (`D:\workspaces\code-servers-ws`), the same form a client sends. `--all` instead of `--session` checks every session. `--apply` first saves all `.meta.json` sidecars as a `.tgz` into `--backup`. Stop the server before `--move-folder`. Paths are **host** paths (the script runs a temporary container with the server image).
+Bundles store paths under the pushing machine's projects folder in a normalized form (`${PROJECTS}/code-servers-ws`). `--set-var 'PROJECTS=D:\workspaces'` (the value configured on that machine) writes the real path instead (`D:\workspaces\code-servers-ws`), the same form a client sends. `--gdrive <host path of the Drive mount>` is needed when bundles were offloaded to Drive. `--all` instead of `--session` checks every session. `--apply` first saves all `.meta.json` sidecars as a `.tgz` into `--backup`. Stop the server before `--move-folder`. Paths are **host** paths (the script runs a temporary container with the server image).
 
 ### Client setup
 
@@ -1222,6 +1233,9 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 
 ### v0.8.7 (fork, extension only)
 - [x] Fix: the extension's row buttons (e.g. "Push All Sessions of This Project") also appeared in other extensions' tree views on items with the same type name; every item menu is now limited to the extension's own Local / Remote panels, and the commands ignore tree items that are not their own (a foreign item never falls through to "push all")
+
+### Server: Google Drive offload (fork)
+- [x] `tools/offload-to-drive.sh`: older bundles move to a FUSE-mounted Google Drive folder (verified size + MD5) and are replaced by symlinks, so the server needs no code change; the NAS backup follows the links and fails loudly when the mount is down
 
 ### Server: repair tool for the original folder (fork)
 - [x] `tools/fix-project-path.sh`: picks a session's real folder from the bundle (the `cwd` matching its Claude project folder) instead of the first `cwd`; dry run by default, backup of the sidecars, optional move into the right project folder

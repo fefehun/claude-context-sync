@@ -88,6 +88,10 @@ def scan_source(root: Path):
             try:
                 st = p.stat()
             except FileNotFoundError:
+                if p.is_symlink():
+                    # an offloaded bundle whose Drive copy is not reachable (mount down):
+                    # fail loudly instead of writing an incomplete "complete" backup
+                    raise IOError(f"symlink target not reachable: {p} -> {os.readlink(p)}")
                 continue
             if not p.is_file():
                 continue
