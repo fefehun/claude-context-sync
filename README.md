@@ -434,7 +434,7 @@ When the server's disk is small, older bundles can live on Google Drive while th
 3. waits until it is visible through the mount,
 4. replaces the local file with a symlink to `/gdrive/<path>` (atomic rename).
 
-The server lists and serves the bundle through the symlink exactly as before; `.meta.json` sidecars and recent bundles stay local; a failed step leaves the local file as it is. Dry run by default, `--apply` moves. The NAS backup reads offloaded bundles through the mount (unchanged files are still hard links) and **fails** instead of skipping one when the mount is not reachable. Deleting a version on the server removes only the symlink; its copy on Drive stays.
+Run it as a service with `--apply --min-age-minutes 2 --loop 300`: every 5 minutes it moves every bundle older than 2 minutes, so the local disk holds only the newest uploads (bundles never change after upload). The server lists and serves the bundle through the symlink exactly as before; `.meta.json` sidecars and recent bundles stay local; a failed step leaves the local file as it is. Dry run by default, `--apply` moves. The NAS backup reads offloaded bundles through the mount (unchanged files are still hard links) and **fails** instead of skipping one when the mount is not reachable. Deleting a version on the server removes only the symlink; its copy on Drive stays.
 
 #### 7. Repair a session's original folder (server side)
 
@@ -1235,7 +1235,7 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 - [x] Fix: the extension's row buttons (e.g. "Push All Sessions of This Project") also appeared in other extensions' tree views on items with the same type name; every item menu is now limited to the extension's own Local / Remote panels, and the commands ignore tree items that are not their own (a foreign item never falls through to "push all")
 
 ### Server: Google Drive offload (fork)
-- [x] `tools/offload-to-drive.sh`: older bundles move to a FUSE-mounted Google Drive folder (verified size + MD5) and are replaced by symlinks, so the server needs no code change; the NAS backup follows the links and fails loudly when the mount is down
+- [x] `tools/offload-to-drive.sh`: bundles move to a FUSE-mounted Google Drive folder (service mode `--loop`, `--min-age-minutes`; a bundle deleted during its upload is never brought back) (verified size + MD5) and are replaced by symlinks, so the server needs no code change; the NAS backup follows the links and fails loudly when the mount is down
 
 ### Server: repair tool for the original folder (fork)
 - [x] `tools/fix-project-path.sh`: picks a session's real folder from the bundle (the `cwd` matching its Claude project folder) instead of the first `cwd`; dry run by default, backup of the sidecars, optional move into the right project folder

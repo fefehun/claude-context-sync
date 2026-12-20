@@ -51,7 +51,7 @@ def test_apply_moves_old_bundles_verified_and_keeps_them_readable(tmp_path):
     content, mtime = old.read_bytes(), old.stat().st_mtime
     r = run(tmp_path, "--apply")
     assert r.returncode == 0, r.stdout + r.stderr
-    summary = json.loads(r.stdout.strip().splitlines()[-1][len("SUMMARY "):])
+    summary = json.loads(r.stdout.strip().splitlines()[-1].split("SUMMARY ", 1)[1])
     assert summary["moved"] == 1 and summary["failed"] == 0 and summary["applied"] is True
     assert old.is_symlink() and os.readlink(old) == str(tmp_path / "remote" / "sessions/u/p" / old.name)
     assert old.read_bytes() == content                           # same bytes through the link
@@ -78,3 +78,41 @@ def test_server_lists_and_serves_an_offloaded_bundle(tmp_path, monkeypatch, clie
     assert [r["filename"] for r in rows] == [f"{sid}_20261101-000000.bundle.gz"] and rows[0]["size"] == 6
     r = client.get(f"/api/sessions/{sid[:8]}", headers=bob, params={"filename": rows[0]["filename"]})
     assert r.status_code == 200 and r.content == b"BUNDLE"
+
+
+def test_minutes_age_moves_recent_bundles_too(tmp_path):
+    d, old, new = make(tmp_path)
+    five_min = time.time() - 300
+    os.utime(new, (five_min, five_min))
+    r = run(tmp_path, "--apply", "--min-age-minutes", "2")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert old.is_symlink() and new.is_symlink() and new.read_bytes() == b"NEW"
+    assert '"min_age": "2m"' in r.stdout
+    fresh = d / "aaaaaaaa-1_20261220-000000.bundle.gz"
+    fresh.write_bytes(b"JUST UPLOADED")                          # younger than 2 minutes: stays local
+    r = run(tmp_path, "--apply", "--min-age-minutes", "2")
+    assert '"candidates": 0' in r.stdout and not fresh.is_symlink()
+
+
+def test_loop_mode_keeps_moving_new_bundles(tmp_path):
+    d, old, new = make(tmp_path)
+    env = {**os.environ, "DATA_DIR": str(tmp_path / "data"), "MOUNT_DIR": str(tmp_path / "remote"),
+           "REMOTE": f":local:{tmp_path / 'remote'}/", "OFFLOAD_TEST_NO_FUSE": "1", "VISIBLE_TIMEOUT": "5"}
+    p = subprocess.Popen(["sh", str(SCRIPT), "--apply", "--min-age-minutes", "0", "--loop", "1"],
+                         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        deadline = time.time() + 20
+        while time.time() < deadline and not (old.is_symlink() and new.is_symlink()):
+            time.sleep(0.5)
+        assert old.is_symlink() and new.is_symlink()
+        later = d / "aaaaaaaa-1_20261220-120000.bundle.gz"       # a new upload while the service runs
+        later.write_bytes(b"LATER")
+        os.utime(later, (time.time() - 120, time.time() - 120))
+        deadline = time.time() + 20
+        while time.time() < deadline and not later.is_symlink():
+            time.sleep(0.5)
+        assert later.is_symlink() and later.read_bytes() == b"LATER"
+    finally:
+        p.terminate()
+        out = p.communicate(timeout=10)[0]
+    assert "service mode" in out and "FAILED" not in out
