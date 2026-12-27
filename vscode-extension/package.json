@@ -2,7 +2,7 @@
   "name": "claude-context-sync",
   "displayName": "Claude Context Sync (fefehun)",
   "description": "Sync Claude Code sessions between machines via a self-hosted server or Git — with device and session names",
-  "version": "0.8.7",
+  "version": "0.8.8",
   "publisher": "fefehun",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -126,9 +126,22 @@
         },
         "claudeContextSync.autoSyncMinIntervalMinutes": {
           "type": "number",
-          "default": 30,
+          "default": 1440,
           "minimum": 1,
-          "description": "Auto Sync: push the same session at most once per this many minutes (big sessions are uploaded in full each time).",
+          "description": "Auto Sync: push the same session at most once per this many minutes (1440 = once a day). Every push stores the whole session again, so short intervals fill the server and its backups quickly.",
+          "scope": "machine"
+        },
+        "claudeContextSync.autoSyncOnlySynced": {
+          "type": "boolean",
+          "default": true,
+          "description": "Auto Sync: push only sessions this machine has pushed or pulled before. New sessions stay local until you push them once by hand; after that they are kept in sync automatically.",
+          "scope": "machine"
+        },
+        "claudeContextSync.localBackupsKeep": {
+          "type": "number",
+          "default": 2,
+          "minimum": 0,
+          "description": "Local copies kept per session in ~/.claude-context-sync/backups after a push or pull (older ones are deleted; they are also on the server). 0 = keep all.",
           "scope": "machine"
         }
       }

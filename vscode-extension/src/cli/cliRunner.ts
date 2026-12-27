@@ -1,7 +1,7 @@
 import * as cp from 'child_process';
 import * as vscode from 'vscode';
 import { CliResult } from '../types';
-import { getClaudeDirs, getDefaultRepo, getDeviceName, getServerUrl } from '../config/settings';
+import { getClaudeDirs, getDefaultRepo, getDeviceName, getLocalBackupsKeep, getServerUrl } from '../config/settings';
 import * as nodePath from 'path';
 
 /** Hide secrets (e.g. the server token) before command lines are written to the log. */
@@ -46,6 +46,8 @@ export class CliRunner {
     const dirs = getClaudeDirs().map(d => d.trim()).filter(Boolean);
     if (dirs.length) { env['CLAUDE_SYNC_CLAUDE_DIRS'] = dirs.join(nodePath.delimiter); }
     else { delete env['CLAUDE_SYNC_CLAUDE_DIRS']; }
+    // Local copies kept per session (also inherited by the Auto Sync watcher)
+    env['CLAUDE_SYNC_KEEP_LOCAL_BACKUPS'] = String(getLocalBackupsKeep());
     return env;
   }
 

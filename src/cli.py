@@ -655,13 +655,15 @@ def _push_all_projects(repo, compress: bool, encrypt: bool, verbose: bool,
               help='Also include subagent transcripts (<session>/subagents/*; can be large)')
 @click.option('--if-changed', is_flag=True, default=False,
               help='Single session: skip the push if the session is unchanged since its last push (used by watch)')
+@click.option('--only-if-synced', is_flag=True, default=False,
+              help='Single session: skip it unless this machine pushed or pulled it before (used by watch --only-synced)')
 @click.option('--tag', default=None, help='Single session: tag (and keep) the pushed version, e.g. --tag "working login"')
 @click.option('--check-divergence', is_flag=True, default=False,
               help='Fail with exit code 4 (no push) if another device pushed a newer version meanwhile')
 @click.option('--allow-diverged', is_flag=True, default=False,
               help='Push even if another device pushed a newer version meanwhile (creates a parallel version ⑂)')
 def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, verbose, push_all,
-              push_all_projects, only_project_dir, force_all, with_subagents, if_changed, tag,
+              push_all_projects, only_project_dir, force_all, with_subagents, if_changed, only_if_synced, tag,
               check_divergence, allow_diverged):
     """Export session and push to Git repository.
 
@@ -746,6 +748,14 @@ def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, ve
     try:
         backend = _backend(repo)
         local = find_local_session(session_id)
+        if only_if_synced:
+            from .sync_core import session_state
+            if not session_state(backend, session_id):
+                if auto:
+                    logger.log_hook("sync-push", session_id, "SKIPPED (never synced from this machine)")
+                else:
+                    click.echo(f"[--] {session_id[:8]} was never pushed or pulled on this machine — skipped")
+                return
         if if_changed and local and unchanged_since_sync(backend, session_id, local.parent):
             if auto:
                 logger.log_hook("sync-push", session_id, "SKIPPED (unchanged)")
@@ -1250,11 +1260,13 @@ def crypto_setup():
 @click.option('--repo', default=None, help='Git repository URL (or use configured default)')
 @click.option('--idle-minutes', default=5.0, show_default=True,
               help='Push a session only after it has been idle this long')
-@click.option('--min-interval-minutes', default=30.0, show_default=True,
-              help='Push the same session at most once per this many minutes')
+@click.option('--min-interval-minutes', default=1440.0, show_default=True,
+              help='Push the same session at most once per this many minutes (1440 = once a day)')
+@click.option('--only-synced', is_flag=True, default=False,
+              help='Push only sessions this machine pushed or pulled before (new sessions stay local until pushed by hand)')
 @click.option('--debounce', default=None, type=float, help='Deprecated: idle time in seconds (overrides --idle-minutes)')
 @click.option('--with-subagents', is_flag=True, default=False, help='Include subagent transcripts in pushes')
-def watch(daemon, stop, status, repo, idle_minutes, min_interval_minutes, debounce, with_subagents):
+def watch(daemon, stop, status, repo, idle_minutes, min_interval_minutes, debounce, with_subagents, only_synced):
     """Watch for session changes and auto-push them.
 
     Monitors ~/.claude/projects/*/*.jsonl for modifications. A changed session
@@ -1335,6 +1347,8 @@ def watch(daemon, stop, status, repo, idle_minutes, min_interval_minutes, deboun
             args += ["--debounce", str(debounce)]
         if with_subagents:
             args += ["--with-subagents"]
+        if only_synced:
+            args += ["--only-synced"]
         if repo_url:
             args += ["--repo", repo_url]
         proc = _sp.Popen(args, stdout=_sp.DEVNULL, stderr=_sp.DEVNULL,
@@ -1352,7 +1366,8 @@ def watch(daemon, stop, status, repo, idle_minutes, min_interval_minutes, deboun
     write_pid()
     idle_seconds = debounce if debounce is not None else idle_minutes * 60
     click.echo(f"[OK] Watching ~/.claude/projects/ (idle {idle_seconds:.0f}s, "
-               f"min interval {min_interval_minutes:g} min per session)")
+               f"min interval {min_interval_minutes:g} min per session"
+               f"{', only sessions synced before' if only_synced else ''})")
     click.echo(f"     Ctrl-C to stop")
     if repo_url:
         click.echo(f"     Repo: {repo_url}")
@@ -1360,7 +1375,7 @@ def watch(daemon, stop, status, repo, idle_minutes, min_interval_minutes, deboun
     try:
         watcher = SessionWatcher(repo_url=repo_url, debounce_seconds=idle_seconds,
                                  min_interval_seconds=min_interval_minutes * 60,
-                                 with_subagents=with_subagents)
+                                 with_subagents=with_subagents, only_synced=only_synced)
         watcher.start(blocking=True)
     finally:
         clear_pid()

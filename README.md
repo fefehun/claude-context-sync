@@ -6,7 +6,7 @@
 
 **Claude Context Sync** is a CLI tool that exports and imports Claude Code sessions between devices. It solves the problem of absolute path differences between machines using a smart path-transformation system.
 
-**Current version: 0.8.7** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
+**Current version: 0.8.8** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
 
 **Features:**
 - Full session transfer: messages, file-history, and todos
@@ -63,7 +63,8 @@ The extension includes the CLI bundled inside — no Python or pip installation 
 - **Tags** — right-click a remote version: **Tag & Keep…**, **Remove Tag**, **Pull as Copy**; tagged versions show 📌, parallel versions ⑂
 - **Hover** — the same labeled tooltip everywhere: Session name, Device (remote only), Project, Session ID, Modified
 - **Backup history** — view and restore previous backups of any session by date
-- **Auto Sync toggle** — start/stop the file watcher daemon (pushes a session after it has been idle for 5 min, at most every 30 min per session; both configurable)
+- **Auto Sync toggle** — start/stop the file watcher daemon. Safe by default (all in Settings): it pushes only sessions this machine pushed or pulled before (`autoSyncOnlySynced`, default on — a new session stays local until you push it once by hand), after 5 min idle (`autoSyncIdleMinutes`), at most once a day per session (`autoSyncMinIntervalMinutes`, default 1440), and only if it changed. Every push stores the whole session again, so short intervals fill the server and its backups quickly
+- **Local copies** — after a push or pull the CLI keeps a copy under `~/.claude-context-sync/backups`; the extension keeps only the newest `localBackupsKeep` (default 2, 0 = all) per session
 - **Status bar** — shows "Auto Sync: ON / OFF" (clickable)
 - **Settings UI** — configure everything without touching the terminal, including `serverUrl`, `serverToken` and `deviceName` (the name sent with your pushes; empty = hostname)
 
@@ -464,9 +465,9 @@ The device name sent with each push is, in order: the `CLAUDE_SYNC_DEVICE` envir
 
 Pushing everything at once: `claude-sync sync-push --all-projects --compress` (only sessions changed since their last push; `--force-all` to push everything, `--project-dir NAME` for one project, `--with-subagents` to include subagent transcripts).
 
-Automatic push: `claude-sync hooks-install` (push when a Claude session ends) or `claude-sync watch --daemon` (push after `--idle-minutes`, default 5, at most once per `--min-interval-minutes`, default 30, per session). There is **no automatic pull**: pull manually from the extension or with `claude-sync sync-pull` (`--no-overwrite` refuses if the session exists locally, `--as-copy` imports under a new session ID).
+Automatic push: `claude-sync hooks-install` (push when a Claude session ends) or `claude-sync watch --daemon` (push after `--idle-minutes`, default 5, at most once per `--min-interval-minutes`, default 1440 = once a day, per session; `--only-synced` pushes only sessions this machine pushed or pulled before). There is **no automatic pull**: pull manually from the extension or with `claude-sync sync-pull` (`--no-overwrite` refuses if the session exists locally, `--as-copy` imports under a new session ID).
 
-VSCode extension: set `claudeContextSync.serverUrl`, `claudeContextSync.serverToken` and optionally `claudeContextSync.deviceName`, `claudeDirs`, `includeSubagents`, `autoSyncIdleMinutes`, `autoSyncMinIntervalMinutes`, `listTimeoutSeconds` (default 300), `largeSessionMB` (default 100), `transferTimeoutMinutes` (default 60). Changes apply immediately; clearing `serverUrl` switches back to Git mode. If a listing or transfer hits its time limit (or the CLI is killed), the extension says so (output, notification, and an error row with Retry) instead of showing an empty panel.
+VSCode extension: set `claudeContextSync.serverUrl`, `claudeContextSync.serverToken` and optionally `claudeContextSync.deviceName`, `claudeDirs`, `includeSubagents`, `autoSyncIdleMinutes`, `autoSyncMinIntervalMinutes` (default 1440), `autoSyncOnlySynced` (default on), `localBackupsKeep` (default 2), `listTimeoutSeconds` (default 300), `largeSessionMB` (default 100), `transferTimeoutMinutes` (default 60). Changes apply immediately; clearing `serverUrl` switches back to Git mode. If a listing or transfer hits its time limit (or the CLI is killed), the extension says so (output, notification, and an error row with Retry) instead of showing an empty panel.
 
 **Several Claude config dirs (subscriptions):** Claude Code stores its data in `~/.claude`, or in `$CLAUDE_CONFIG_DIR`. Set `claudeContextSync.claudeDirs` (CLI: `--claude-dir DIR`, repeatable, before the command) to the dirs you use, e.g. `["/config/.claude", "/config/.claude-alter"]`:
 - if the list is set, **only** these dirs are used; if it is empty, `$CLAUDE_CONFIG_DIR` is used, else `~/.claude`;
@@ -920,10 +921,11 @@ claude-sync watch                    # run in foreground
 claude-sync watch --daemon           # start background daemon
 claude-sync watch --status           # check if daemon is running
 claude-sync watch --stop             # stop the daemon
-claude-sync watch --idle-minutes 5 --min-interval-minutes 30   # defaults
+claude-sync watch --idle-minutes 5 --min-interval-minutes 1440   # defaults
+claude-sync watch --daemon --only-synced                         # only sessions synced before (the extension's default)
 ```
 
-The daemon monitors `~/.claude/projects/*/*.jsonl`. A changed session is pushed once it has been idle for `--idle-minutes`, at most once per `--min-interval-minutes` per session, and only if it changed since its last push (`sync-push --if-changed`). Each push uploads the whole session, so big active sessions are not re-uploaded constantly. PID is saved at `~/.claude-context-sync/watch.pid`; log at `~/.claude-context-sync/logs/watch.log`.
+The daemon monitors `~/.claude/projects/*/*.jsonl`. A changed session is pushed once it has been idle for `--idle-minutes`, at most once per `--min-interval-minutes` per session, and only if it changed since its last push (`sync-push --if-changed`); with `--only-synced` only sessions this machine pushed or pulled before (`sync-push --only-if-synced`). Local copies: `CLAUDE_SYNC_KEEP_LOCAL_BACKUPS=N` keeps only the newest N per session (unset/0 = all; the extension sets it from `localBackupsKeep`). Each push uploads the whole session, so big active sessions are not re-uploaded constantly. PID is saved at `~/.claude-context-sync/watch.pid`; log at `~/.claude-context-sync/logs/watch.log`.
 
 ---
 
@@ -1230,6 +1232,10 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 - [x] VSCode extension: restarts watcher daemon on activation when `autoSync` was ON
 - [x] Docker support for the central server (Dockerfile + docker-compose.yml)
 - [x] Admin web dashboard at `/admin/` with session management and sharing overview
+
+### v0.8.8 (fork, extension + CLI only)
+- [x] Safe Auto Sync, all in Settings: only sessions synced before (`autoSyncOnlySynced`, default on; CLI `watch --only-synced` / `sync-push --only-if-synced`), once a day per session by default (`autoSyncMinIntervalMinutes` 1440, CLI default too)
+- [x] Local copies after push/pull limited per session (`localBackupsKeep`, default 2; CLI `CLAUDE_SYNC_KEEP_LOCAL_BACKUPS`)
 
 ### v0.8.7 (fork, extension only)
 - [x] Fix: the extension's row buttons (e.g. "Push All Sessions of This Project") also appeared in other extensions' tree views on items with the same type name; every item menu is now limited to the extension's own Local / Remote panels, and the commands ignore tree items that are not their own (a foreign item never falls through to "push all")

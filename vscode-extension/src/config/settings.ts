@@ -69,9 +69,10 @@ export function getServerToken(): string {
 /** Arguments for `claude-sync watch` from the Auto Sync settings. */
 export function getWatchArgs(): string[] {
   const idle = Math.max(1, cfg().get<number>('autoSyncIdleMinutes', 5));
-  const interval = Math.max(1, cfg().get<number>('autoSyncMinIntervalMinutes', 30));
+  const interval = Math.max(1, cfg().get<number>('autoSyncMinIntervalMinutes', 1440));
   const args = ['--idle-minutes', String(idle), '--min-interval-minutes', String(interval)];
   if (isIncludeSubagents()) { args.push('--with-subagents'); }
+  if (cfg().get<boolean>('autoSyncOnlySynced', true)) { args.push('--only-synced'); }
   return args;
 }
 
@@ -104,4 +105,10 @@ export function isAutoSync(): boolean {
 
 export async function setAutoSync(value: boolean): Promise<void> {
   await cfg().update('autoSync', value, vscode.ConfigurationTarget.Global);
+}
+
+/** Local copies kept per session after push/pull (0 = all); passed to the CLI as CLAUDE_SYNC_KEEP_LOCAL_BACKUPS. */
+export function getLocalBackupsKeep(): number {
+  const v = Number(cfg().get<number>('localBackupsKeep', 2));
+  return Number.isFinite(v) && v >= 0 ? Math.floor(v) : 2;
 }

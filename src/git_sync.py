@@ -597,4 +597,9 @@ class GitSync:
         except Exception:
             return ""
 
+        try:
+            from .sync_core import prune_local_backups
+            prune_local_backups(backup_dir, session_id_prefix)
+        except Exception:
+            pass
         return str(backup_path)

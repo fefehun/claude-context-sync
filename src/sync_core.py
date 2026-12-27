@@ -342,8 +342,37 @@ def local_sync_status(backend: Optional[Backend], session_id: str, project_dir: 
 # Local backups (both modes)
 # ---------------------------------------------------------------------------
 
+KEEP_LOCAL_BACKUPS_ENV = "CLAUDE_SYNC_KEEP_LOCAL_BACKUPS"
+
+
+def keep_local_backups() -> int:
+    """How many local copies to keep per session (0 = all; env CLAUDE_SYNC_KEEP_LOCAL_BACKUPS)."""
+    try:
+        return max(0, int(os.environ.get(KEEP_LOCAL_BACKUPS_ENV, "0") or 0))
+    except ValueError:
+        return 0
+
+
+def prune_local_backups(folder: Path, prefix: str, keep: Optional[int] = None) -> int:
+    """Delete all but the newest `keep` local copies of a session in `folder`. Returns the number deleted."""
+    keep = keep_local_backups() if keep is None else keep
+    if keep <= 0:
+        return 0
+    copies = sorted((p for p in Path(folder).glob(f"{prefix}_*.bundle*") if p.is_file()),
+                    key=lambda p: (p.name, p.stat().st_mtime), reverse=True)
+    removed = 0
+    for old in copies[keep:]:
+        try:
+            old.unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
 def save_local_backup(bundle_path: Path, session_id: str, project: str) -> str:
-    """Keep a local copy of a pushed/pulled bundle under ~/.claude-context-sync/backups/."""
+    """Keep a local copy of a pushed/pulled bundle under ~/.claude-context-sync/backups/
+    (only the newest CLAUDE_SYNC_KEEP_LOCAL_BACKUPS copies per session when set)."""
     src = Path(bundle_path)
     if not src.exists() or src.name.endswith(".enc"):
         return ""
@@ -358,6 +387,7 @@ def save_local_backup(bundle_path: Path, session_id: str, project: str) -> str:
             import gzip
             with open(src, "rb") as fi, gzip.open(dest, "wb") as fo:
                 shutil.copyfileobj(fi, fo)
+        prune_local_backups(d, session_id[:8])
         return str(dest)
     except Exception:
         return ""

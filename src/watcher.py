@@ -4,12 +4,12 @@ watcher.py — File watcher daemon for automatic session sync.
 Monitors ~/.claude/projects/*/*.jsonl for modifications.
 A modified session is pushed only after it has been idle for IDLE seconds
 (default 5 min), at most once per MIN_INTERVAL seconds per session (default
-30 min), and only if it changed since its last push (`sync-push --if-changed`).
+1 day), and only if it changed since its last push (`sync-push --if-changed`).
 Active sessions of hundreds of MB would otherwise be re-uploaded constantly.
 
 Usage:
     from .watcher import SessionWatcher
-    watcher = SessionWatcher(repo_url, debounce_seconds=300, min_interval_seconds=1800)
+    watcher = SessionWatcher(repo_url, debounce_seconds=300, min_interval_seconds=86400)
     watcher.start()   # blocks
 """
 
@@ -58,7 +58,7 @@ def _get_session_id_from_path(path: str) -> Optional[str]:
 
 
 DEFAULT_IDLE_SECONDS = 5 * 60
-DEFAULT_MIN_INTERVAL_SECONDS = 30 * 60
+DEFAULT_MIN_INTERVAL_SECONDS = 24 * 60 * 60     # once a day (0.8.8; was 30 min)
 PUSH_TIMEOUT_SECONDS = 30 * 60  # big sessions take a while
 
 
@@ -100,11 +100,14 @@ def _record_last_sync(session_id: str, status: str):
     LAST_SYNC_FILE.write_text(json.dumps(data, indent=2))
 
 
-def _push_session(session_id: str, repo_url: Optional[str], with_subagents: bool = False):
+def _push_session(session_id: str, repo_url: Optional[str], with_subagents: bool = False,
+                  only_synced: bool = False):
     exe = _resolve_executable()
     args = [exe, "sync-push", "--session", session_id, "--auto", "--compress", "--if-changed"]
     if with_subagents:
         args.append("--with-subagents")
+    if only_synced:
+        args.append("--only-if-synced")
     if repo_url:
         args += ["--repo", repo_url]
     _log(f"Pushing session {session_id[:8]}...")
@@ -139,9 +142,10 @@ class _DebounceHandler(_BaseHandler):
 
     def __init__(self, repo_url: Optional[str], debounce_seconds: float,
                  min_interval_seconds: float = DEFAULT_MIN_INTERVAL_SECONDS,
-                 with_subagents: bool = False):
+                 with_subagents: bool = False, only_synced: bool = False):
         super().__init__()
         self.with_subagents = with_subagents
+        self.only_synced = only_synced
         self.repo_url = repo_url
         self.debounce_seconds = debounce_seconds
         self.min_interval_seconds = min_interval_seconds
@@ -180,7 +184,7 @@ class _DebounceHandler(_BaseHandler):
                         del self._pending[sid]
             for sid in to_push:
                 self._last_push[sid] = time.monotonic()
-                _push_session(sid, self.repo_url, self.with_subagents)
+                _push_session(sid, self.repo_url, self.with_subagents, self.only_synced)
 
 
 class SessionWatcher:
@@ -190,13 +194,13 @@ class SessionWatcher:
     Args:
         repo_url: Git repo URL (None = use configured default)
         debounce_seconds: Idle time after the last change before pushing (default 5 min)
-        min_interval_seconds: Minimum time between two pushes of the same session (default 30 min)
+        min_interval_seconds: Minimum time between two pushes of the same session (default 1 day)
     """
 
     def __init__(self, repo_url: Optional[str] = None,
                  debounce_seconds: float = DEFAULT_IDLE_SECONDS,
                  min_interval_seconds: float = DEFAULT_MIN_INTERVAL_SECONDS,
-                 with_subagents: bool = False):
+                 with_subagents: bool = False, only_synced: bool = False):
         if not WATCHDOG_AVAILABLE:
             raise RuntimeError(
                 "watchdog is not installed. Run: pip install watchdog"
@@ -205,6 +209,7 @@ class SessionWatcher:
         self.debounce_seconds = debounce_seconds
         self.min_interval_seconds = min_interval_seconds
         self.with_subagents = with_subagents
+        self.only_synced = only_synced
         self._observer: Optional[Observer] = None
 
     def start(self, blocking: bool = True):
@@ -218,7 +223,7 @@ class SessionWatcher:
             roots.append(g.projects_dir)
 
         handler = _DebounceHandler(self.repo_url, self.debounce_seconds, self.min_interval_seconds,
-                                   self.with_subagents)
+                                   self.with_subagents, self.only_synced)
         self._observer = Observer()
         for root in roots:
             self._observer.schedule(handler, str(root), recursive=True)

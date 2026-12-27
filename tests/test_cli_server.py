@@ -109,3 +109,55 @@ def test_list_reports_size_and_sync_state(home, server_user):
     with open(f, "a") as fh:
         fh.write('{"type":"user","message":{"content":"more"}}\n')
     assert sync_line()[0] == "changed"
+
+
+def test_only_if_synced_and_local_backup_limit(home, server_user):
+    """0.8.8: Auto Sync pushes only sessions synced before; local copies are limited per session."""
+    url, tok = server_user
+    f1 = make_session(home, "-home-u-a", SID1, [user("A", cwd="/home/u/a", sid=SID1)])
+    make_session(home, "-home-u-b", SID2, [user("B", cwd="/home/u/b", sid=SID2)])
+    connect(home, url, tok)
+    # never synced -> skipped, nothing on the server
+    r = run_cli(home, "sync-push", "--session", SID2, "--compress", "--only-if-synced")
+    assert r.returncode == 0 and "never pushed or pulled" in r.stdout and bundles(url, tok) == []
+    # synced once by hand -> later automatic pushes go through
+    assert run_cli(home, "sync-push", "--session", SID1, "--compress").returncode == 0
+    backups = home / ".claude-context-sync" / "backups"
+    for i in range(3):
+        with open(f1, "a") as fh:
+            fh.write('{"type":"user","message":{"content":"more %d"}}\n' % i)
+        import time
+        time.sleep(1.1)                                       # local copies are named per second
+        r = run_cli(home, "sync-push", "--session", SID1, "--compress", "--only-if-synced", "--if-changed",
+                    env={"CLAUDE_SYNC_KEEP_LOCAL_BACKUPS": "2"})
+        assert r.returncode == 0 and "skipped" not in r.stdout and "SUCCESS" in r.stdout, r.stdout + r.stderr
+    copies = sorted(p.name for p in backups.rglob(f"{SID1[:8]}_*.bundle.gz"))
+    assert len(copies) == 2                                    # only the newest two kept
+    # without the setting nothing is deleted (previous behaviour)
+    with open(f1, "a") as fh:
+        fh.write('{"type":"user","message":{"content":"last"}}\n')
+    import time
+    time.sleep(1.1)
+    assert run_cli(home, "sync-push", "--session", SID1, "--compress").returncode == 0
+    assert len(list(backups.rglob(f"{SID1[:8]}_*.bundle.gz"))) == 3
+
+
+def test_watch_defaults_once_a_day_and_only_synced_flag(tmp_path, monkeypatch):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    import src.cli as cli_mod
+    from src import watcher
+    assert watcher.DEFAULT_MIN_INTERVAL_SECONDS == 86400
+    opts = {o.name: o for o in cli_mod.watch.params}
+    assert opts["min_interval_minutes"].default == 1440.0 and "only_synced" in opts
+    seen = []
+    orig = watcher.subprocess.run
+    watcher.subprocess.run = lambda args, **k: seen.append(args) or type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+    try:
+        watcher._push_session("s1", None, only_synced=True)
+        watcher._push_session("s2", None)
+    finally:
+        watcher.subprocess.run = orig
+    assert "--only-if-synced" in seen[0] and "--only-if-synced" not in seen[1]

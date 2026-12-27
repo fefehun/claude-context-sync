@@ -79,8 +79,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
       if ((e.affectsConfiguration('claudeContextSync.autoSyncIdleMinutes') ||
            e.affectsConfiguration('claudeContextSync.autoSyncMinIntervalMinutes') ||
+           e.affectsConfiguration('claudeContextSync.autoSyncOnlySynced') ||
+           e.affectsConfiguration('claudeContextSync.localBackupsKeep') ||
            e.affectsConfiguration('claudeContextSync.includeSubagents')) && isAutoSync()) {
-        outputChannel.appendLine('Auto Sync intervals changed: restarting the watcher');
+        outputChannel.appendLine('Auto Sync settings changed: restarting the watcher');
         await runner.run(['watch', '--stop']).catch(() => undefined);
         await runner.run(['watch', '--daemon', ...getWatchArgs()]).catch(() => undefined);
       }

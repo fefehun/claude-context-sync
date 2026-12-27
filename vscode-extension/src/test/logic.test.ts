@@ -390,3 +390,36 @@ test('a foreign tree item is not treated like "no argument"', () => {
   assert.strictEqual(isForeignArg(foreign, ProjectNode), true);
   assert.strictEqual(isForeignArg('x', ProjectNode, SessionNode), true);
 });
+
+// ── 0.8.8: safe Auto Sync defaults, all configurable ────────────────────────
+import { getWatchArgs, getLocalBackupsKeep } from '../config/settings';
+import { CliRunner } from '../cli/cliRunner';
+
+test('Auto Sync: once a day and only sessions synced before by default; settings change it', () => {
+  for (const k of ['autoSyncMinIntervalMinutes', 'autoSyncOnlySynced', 'autoSyncIdleMinutes', 'includeSubagents']) {
+    delete settings[k];
+  }
+  assert.deepStrictEqual(getWatchArgs(), ['--idle-minutes', '5', '--min-interval-minutes', '1440', '--only-synced']);
+  settings['autoSyncOnlySynced'] = false;
+  settings['autoSyncMinIntervalMinutes'] = 120;
+  assert.deepStrictEqual(getWatchArgs(), ['--idle-minutes', '5', '--min-interval-minutes', '120']);
+  delete settings['autoSyncOnlySynced']; delete settings['autoSyncMinIntervalMinutes'];
+  const pkg = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'package.json'), 'utf8'));
+  const props = pkg.contributes.configuration.properties;
+  assert.strictEqual(props['claudeContextSync.autoSyncMinIntervalMinutes'].default, 1440);
+  assert.strictEqual(props['claudeContextSync.autoSyncOnlySynced'].default, true);
+  assert.strictEqual(props['claudeContextSync.localBackupsKeep'].default, 2);
+});
+
+test('local copies kept per session go to the CLI (and the watcher) as an environment variable', () => {
+  delete settings['localBackupsKeep'];
+  assert.strictEqual(getLocalBackupsKeep(), 2);
+  settings['localBackupsKeep'] = 0;
+  assert.strictEqual(getLocalBackupsKeep(), 0);
+  settings['localBackupsKeep'] = -3;
+  assert.strictEqual(getLocalBackupsKeep(), 2);
+  settings['localBackupsKeep'] = 5;
+  const env = (new CliRunner('/nonexistent', { appendLine() {} } as any) as any).buildEnv();
+  assert.strictEqual(env['CLAUDE_SYNC_KEEP_LOCAL_BACKUPS'], '5');
+  delete settings['localBackupsKeep'];
+});
