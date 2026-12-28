@@ -1253,6 +1253,86 @@ def crypto_setup():
         raise click.Abort()
 
 
+@cli.command('memory-check')
+@click.option('--repo', default=None, help='Git repository URL (or use configured default)')
+@click.option('--project', default=None, help='Only this project (name as on the server)')
+def memory_check(repo, project):
+    """Compare every project's Claude memory folder with the server / Git copy (read only).
+
+    One line per project: ok | differs | conflict | local only | server only | ambiguous,
+    with the number of files to upload, to download and in conflict.
+    """
+    from .memory_sync import check
+    from .server_client import ServerUnavailable
+    try:
+        rows = check(_backend(repo), project=project)
+    except ServerUnavailable as e:
+        click.echo(f"[ERROR] {e}", err=True)
+        sys.exit(1)
+    except Exception as e:
+        click.echo(f"[ERROR] {e}", err=True)
+        sys.exit(1)
+    bad = 0
+    for r in rows:
+        if r["status"] != "ok":
+            bad += 1
+        click.echo(f"Memory: {r['project']} | {r['status']} | ok {r['ok']} | up {r['up']} | down {r['down']} | "
+                   f"conflict {r['conflict']} | {', '.join(r['dirs']) or '-'}")
+    click.echo(f"\n{len(rows)} project(s), {bad} not in sync" + (" — run: claude-sync memory-sync" if bad else ""))
+
+
+@cli.command('memory-sync')
+@click.option('--repo', default=None, help='Git repository URL (or use configured default)')
+@click.option('--project', default=None, help='Only this project (name as on the server)')
+@click.option('--project-dir', default=None, help='Only this local Claude project folder')
+@click.option('--up', 'only_up', is_flag=True, default=False, help='Only upload')
+@click.option('--down', 'only_down', is_flag=True, default=False, help='Only download')
+@click.option('--dry-run', is_flag=True, default=False, help='Only show what would be done')
+@click.option('--auto', is_flag=True, default=False, help='Non-interactive (used by watch): log instead of printing')
+def memory_sync_cmd(repo, project, project_dir, only_up, only_down, dry_run, auto):
+    """Two-way sync of the Claude memory folders, file by file, never overwriting a change.
+
+    Uploads what is new or changed here, downloads what is new or changed on the
+    remote into the existing local project folder (the old local copy is kept in
+    ~/.claude-context-sync/memory-backups). A file changed on both sides is a
+    conflict: the server keeps both versions (conflict copy) and the remote one
+    is saved locally next to yours as <name>.remote.<ext>. Nothing is deleted.
+    """
+    from .memory_sync import sync
+    from .session_meta import get_device_name
+    from .server_client import ServerUnavailable
+    if only_up and only_down:
+        raise click.UsageError("use --up or --down, not both")
+    echo = (lambda *_: None) if auto else click.echo
+    try:
+        r = sync(_backend(repo), project=project, up=not only_down, down=not only_up, dry_run=dry_run,
+                 device=get_device_name(), echo=echo, project_dir=Path(project_dir) if project_dir else None)
+    except ServerUnavailable as e:
+        if auto:
+            logger.log_hook("memory-sync", project or project_dir or "", "ERROR", e)
+            sys.exit(1)
+        click.echo(f"[ERROR] {e}", err=True)
+        sys.exit(1)
+    except Exception as e:
+        if auto:
+            logger.log_hook("memory-sync", project or project_dir or "", "ERROR", e)
+            sys.exit(1)
+        click.echo(f"[ERROR] {e}", err=True)
+        sys.exit(1)
+    summary = (f"{'[DRY RUN] would upload' if dry_run else '[OK] uploaded'} {r['up']}, "
+               f"{'download' if dry_run else 'downloaded'} {r['down']} file(s) in {r['projects']} project(s)")
+    if auto:
+        logger.log_hook("memory-sync", project or project_dir or "all", "OK")
+        return
+    click.echo(summary)
+    if r["conflicts"]:
+        click.echo(f"[!!] {len(r['conflicts'])} conflict(s) — both versions kept:")
+        for c in r["conflicts"]:
+            click.echo(f"     {c}")
+    for sk in r["skipped"]:
+        click.echo(f"[--] skipped {sk}")
+
+
 @cli.command('watch')
 @click.option('--daemon', is_flag=True, default=False, help='Run in background (saves PID to ~/.claude-context-sync/watch.pid)')
 @click.option('--stop', is_flag=True, default=False, help='Stop the background daemon')
@@ -1264,9 +1344,12 @@ def crypto_setup():
               help='Push the same session at most once per this many minutes (1440 = once a day)')
 @click.option('--only-synced', is_flag=True, default=False,
               help='Push only sessions this machine pushed or pulled before (new sessions stay local until pushed by hand)')
+@click.option('--sync-memory/--no-sync-memory', default=True, show_default=True,
+              help="Upload every project's memory folder 1 min after it changes (conflict-aware)")
 @click.option('--debounce', default=None, type=float, help='Deprecated: idle time in seconds (overrides --idle-minutes)')
 @click.option('--with-subagents', is_flag=True, default=False, help='Include subagent transcripts in pushes')
-def watch(daemon, stop, status, repo, idle_minutes, min_interval_minutes, debounce, with_subagents, only_synced):
+def watch(daemon, stop, status, repo, idle_minutes, min_interval_minutes, debounce, with_subagents, only_synced,
+          sync_memory):
     """Watch for session changes and auto-push them.
 
     Monitors ~/.claude/projects/*/*.jsonl for modifications. A changed session
@@ -1349,6 +1432,8 @@ def watch(daemon, stop, status, repo, idle_minutes, min_interval_minutes, deboun
             args += ["--with-subagents"]
         if only_synced:
             args += ["--only-synced"]
+        if not sync_memory:
+            args += ["--no-sync-memory"]
         if repo_url:
             args += ["--repo", repo_url]
         proc = _sp.Popen(args, stdout=_sp.DEVNULL, stderr=_sp.DEVNULL,
@@ -1375,7 +1460,8 @@ def watch(daemon, stop, status, repo, idle_minutes, min_interval_minutes, deboun
     try:
         watcher = SessionWatcher(repo_url=repo_url, debounce_seconds=idle_seconds,
                                  min_interval_seconds=min_interval_minutes * 60,
-                                 with_subagents=with_subagents, only_synced=only_synced)
+                                 with_subagents=with_subagents, only_synced=only_synced,
+                                 sync_memory=sync_memory)
         watcher.start(blocking=True)
     finally:
         clear_pid()

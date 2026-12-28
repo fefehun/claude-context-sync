@@ -561,15 +561,45 @@ MAX_MEMORY_FILE = 1024 * 1024        # 1 MB per file
 MAX_MEMORY_TOTAL = 10 * 1024 * 1024  # 10 MB per push
 
 
-def save_memory(username: str, project: str, files: dict) -> int:
-    """Upsert memory files of a project (never deletes server-side files). Returns files written."""
+MEMORY_HISTORY = ".history"          # every overwritten version is kept here
+
+
+def _sha(text: str) -> str:
+    import hashlib
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _conflict_name(name: str, device: str, ts: str) -> str:
+    stem, dot, ext = name.rpartition(".")
+    if not dot:
+        stem, ext = name, ""
+    dev = re.sub(r"[^A-Za-z0-9_-]+", "-", device or "unknown").strip("-")[:40] or "unknown"
+    return f"{stem}.conflict-{dev}-{ts}" + (f".{ext}" if ext else "")
+
+
+def save_memory(username: str, project: str, files: dict, bases: Optional[dict] = None,
+                device: str = "") -> dict:
+    """
+    Upsert memory files of a project; never deletes and never loses a version.
+
+    bases (0.9.0 clients): {name: sha256 of the server version the client last
+    synced, "" if it never saw one}. If the server version changed meanwhile
+    (another machine), the upload is stored as a conflict copy
+    <stem>.conflict-<device>-<time>.<ext> instead of overwriting. Without bases
+    (older clients) the file is overwritten. Every overwritten version is kept
+    in <project>/.history/. Returns {name: created|updated|unchanged|conflict:<copy>}.
+    """
     safe_component(username, "username")
     safe_component(project, "project")
     if not isinstance(files, dict):
         raise InvalidPathComponent("files must be an object")
+    if bases is not None and not isinstance(bases, dict):
+        raise InvalidPathComponent("bases must be an object")
     total = 0
     for name, content in files.items():
         safe_component(name, "filename")
+        if name.startswith("."):
+            raise InvalidPathComponent("Invalid filename")
         if not isinstance(content, str):
             raise InvalidPathComponent("file content must be text")
         size = len(content.encode("utf-8"))
@@ -580,12 +610,50 @@ def save_memory(username: str, project: str, files: dict) -> int:
         raise InvalidPathComponent("memory push too large")
     root = _ensure_inside(MEMORY_DIR / username / project, MEMORY_DIR)
     root.mkdir(parents=True, exist_ok=True)
-    for name, content in files.items():
-        dest = _ensure_inside(root / name, root)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    results = {}
+
+    def write(dest: Path, content: str):
         tmp = dest.with_name(f"{TMP_PREFIX}{uuid.uuid4().hex}")
         tmp.write_text(content, encoding="utf-8")
         os.replace(tmp, dest)
-    return len(files)
+
+    for name, content in files.items():
+        dest = _ensure_inside(root / name, root)
+        current = dest.read_text(encoding="utf-8", errors="replace") if dest.is_file() else None
+        if current == content:
+            results[name] = "unchanged"
+            continue
+        if current is None:
+            write(dest, content)
+            results[name] = "created"
+            continue
+        if bases is not None and str(bases.get(name, "")) != _sha(current):
+            copy = _conflict_name(name, device, ts)
+            write(_ensure_inside(root / copy, root), content)
+            results[name] = f"conflict:{copy}"
+            continue
+        hist = root / MEMORY_HISTORY
+        hist.mkdir(exist_ok=True)
+        write(_ensure_inside(hist / f"{name}.{ts}", hist), current)
+        write(dest, content)
+        results[name] = "updated"
+    return results
+
+
+def memory_hashes(username: str, project: str) -> dict:
+    """{filename: sha256} of a project's memory ({} if none)."""
+    return {name: _sha(text) for name, text in load_memory(username, project).items()}
+
+
+def list_memory_projects(username: str) -> dict:
+    """{project: {filename: sha256}} of every memory project of a user."""
+    safe_component(username, "username")
+    base = MEMORY_DIR / username
+    if not base.is_dir():
+        return {}
+    return {d.name: memory_hashes(username, d.name) for d in sorted(base.iterdir())
+            if d.is_dir() and not d.name.startswith(".")}
 
 
 def load_memory(username: str, project: str) -> dict:

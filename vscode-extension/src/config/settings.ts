@@ -73,6 +73,7 @@ export function getWatchArgs(): string[] {
   const args = ['--idle-minutes', String(idle), '--min-interval-minutes', String(interval)];
   if (isIncludeSubagents()) { args.push('--with-subagents'); }
   if (cfg().get<boolean>('autoSyncOnlySynced', true)) { args.push('--only-synced'); }
+  if (!cfg().get<boolean>('autoSyncMemory', true)) { args.push('--no-sync-memory'); }
   return args;
 }
 

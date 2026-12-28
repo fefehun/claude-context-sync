@@ -304,23 +304,61 @@ class GitSync:
 
     MEMORY_ROOT = "_memory"
 
-    def push_memory(self, project_name: str, files: Dict[str, str]) -> int:
-        """Upsert a project's Claude memory files under _memory/<project>/ and commit + push if changed."""
+    def push_memory(self, project_name: str, files: Dict[str, str], bases: Optional[Dict[str, str]] = None,
+                    device: str = "") -> Dict[str, str]:
+        """
+        Upsert a project's Claude memory files under _memory/<project>/ and commit + push if changed.
+        Same rules as the server (0.9.0): with `bases` a file changed meanwhile by another machine
+        is written as a conflict copy instead of being overwritten (git history keeps old versions).
+        Returns {name: created|updated|unchanged|conflict:<copy>}.
+        """
         if not files:
-            return 0
+            return {}
         self.ensure_repo()
         folder = readable_folder_name(project_name)
         root = self.local_dir / self.MEMORY_ROOT / folder
         root.mkdir(parents=True, exist_ok=True)
+        import hashlib
+        ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+        dev = re.sub(r"[^A-Za-z0-9_-]+", "-", device or "unknown").strip("-")[:40] or "unknown"
+        results = {}
         for name, content in files.items():
-            (root / name).write_text(content, encoding="utf-8")
+            if "/" in name or "\\" in name or name.startswith("."):
+                continue
+            dest = root / name
+            current = dest.read_text(encoding="utf-8", errors="replace") if dest.is_file() else None
+            if current == content:
+                results[name] = "unchanged"
+            elif current is None:
+                dest.write_text(content, encoding="utf-8")
+                results[name] = "created"
+            elif bases is not None and str(bases.get(name, "")) != hashlib.sha256(current.encode("utf-8")).hexdigest():
+                stem, dot, ext = name.rpartition(".")
+                copy = f"{stem}.conflict-{dev}-{ts}.{ext}" if dot else f"{name}.conflict-{dev}-{ts}"
+                (root / copy).write_text(content, encoding="utf-8")
+                results[name] = f"conflict:{copy}"
+            else:
+                dest.write_text(content, encoding="utf-8")
+                results[name] = "updated"
         rel = f"{self.MEMORY_ROOT}/{folder}"
         self._run(["git", "add", "--", rel])
-        if not self._run(["git", "status", "--porcelain", "--", rel]).stdout.strip():
-            return 0
-        self._run(["git", "commit", "-m", f"memory: {project_name} ({len(files)} file(s))"])
-        self._push()
-        return len(files)
+        if self._run(["git", "status", "--porcelain", "--", rel]).stdout.strip():
+            self._run(["git", "commit", "-m", f"memory: {project_name} ({len(files)} file(s))"])
+            self._push()
+        return results
+
+    def list_memory(self) -> Dict[str, Dict[str, str]]:
+        """{project folder: {filename: sha256}} of all memory folders in the repo."""
+        import hashlib
+        root = self.local_dir / self.MEMORY_ROOT
+        out = {}
+        if root.is_dir():
+            for d in sorted(root.iterdir()):
+                if d.is_dir() and not d.name.startswith("."):
+                    out[d.name] = {f.name: hashlib.sha256(f.read_text(encoding="utf-8", errors="replace")
+                                                           .encode("utf-8")).hexdigest()
+                                   for f in sorted(d.iterdir()) if f.is_file() and not f.name.startswith(".")}
+        return out
 
     def get_memory(self, project_name: str) -> Dict[str, str]:
         """Return {filename: content} of a project's memory stored in the repo."""

@@ -189,19 +189,35 @@ def delete_session(
 
 @app.post("/api/memory/{project}")
 async def push_memory(project: str, request: Request, user: dict = Depends(auth.get_current_user)):
-    """Upsert the memory files of one of my projects: JSON body {"files": {name: content}}."""
+    """
+    Upsert the memory files of one of my projects.
+    JSON body {"files": {name: content}, "bases": {name: sha256 last synced}, "device": "..."}.
+    With "bases" (0.9.0 clients) a file changed by another machine meanwhile is
+    stored as a conflict copy instead of being overwritten; overwritten versions
+    are always kept in the project's .history/.
+    """
     try:
         body = await request.json()
     except Exception:
         raise HTTPException(status_code=400, detail="Expected a JSON body")
-    count = storage.save_memory(user["username"], project, (body or {}).get("files", {}))
-    return {"ok": True, "project": project, "files": count}
+    body = body or {}
+    results = storage.save_memory(user["username"], project, body.get("files", {}),
+                                  bases=body.get("bases"), device=str(body.get("device", ""))[:100])
+    return {"ok": True, "project": project, "files": len(results), "results": results,
+            "conflicts": {n: r.split(":", 1)[1] for n, r in results.items() if r.startswith("conflict:")}}
+
+
+@app.get("/api/memory")
+def list_memory(user: dict = Depends(auth.get_current_user)):
+    """{"projects": {project: {filename: sha256}}} of all my memory projects (0.9.0)."""
+    return {"projects": storage.list_memory_projects(user["username"])}
 
 
 @app.get("/api/memory/{project}")
 def get_memory(project: str, user: dict = Depends(auth.get_current_user)):
-    """Return the memory files stored for one of my projects."""
-    return {"project": project, "files": storage.load_memory(user["username"], project)}
+    """Return the memory files stored for one of my projects (+ their sha256)."""
+    files = storage.load_memory(user["username"], project)
+    return {"project": project, "files": files, "hashes": {n: storage._sha(t) for n, t in files.items()}}
 
 
 # ---------------------------------------------------------------------------

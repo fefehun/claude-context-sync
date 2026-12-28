@@ -299,15 +299,32 @@ def delete_session(session_prefix: str, filename: Optional[str] = None) -> dict:
     return resp.json()
 
 
-def push_memory(project: str, files: dict) -> dict:
-    """Upload (upsert) the Claude memory files of a project. Older servers -> 404, ignored by callers."""
+def push_memory(project: str, files: dict, bases: Optional[dict] = None, device: str = "") -> dict:
+    """
+    Upload the Claude memory files of a project. With `bases` ({name: sha256 last synced})
+    the server stores a file changed meanwhile by another machine as a conflict copy.
+    """
     import requests
     from urllib.parse import quote
     url = get_server_url()
+    body = {"files": files}
+    if bases is not None:
+        body.update(bases=bases, device=device)
     resp = requests.post(f"{url}/api/memory/{quote(project, safe='')}", headers=_headers(),
-                         json={"files": files}, timeout=60)
+                         json=body, timeout=120)
     resp.raise_for_status()
     return resp.json()
+
+
+def list_memory() -> dict:
+    """{project: {filename: sha256}} of all my memory projects (0.9.0 servers)."""
+    import requests
+    url = get_server_url()
+    resp = requests.get(f"{url}/api/memory", headers=_headers(), timeout=60)
+    if resp.status_code in (404, 405):
+        raise RuntimeError("The server is too old for memory check/sync (needs 0.9.0)")
+    resp.raise_for_status()
+    return resp.json().get("projects", {})
 
 
 def get_memory(project: str) -> dict:

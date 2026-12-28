@@ -12,6 +12,7 @@ import { registerRestoreBackupCommand } from './commands/restoreBackupCommand';
 import { registerAutoSyncCommand, AutoSyncStatusBar } from './commands/autoSyncCommand';
 import { registerRemoteCommands } from './commands/remoteCommands';
 import { registerFilterCommands } from './commands/filterCommands';
+import { registerMemoryCommands } from './commands/memoryCommands';
 import { getCliPath, getServerUrl, getServerToken, getWatchArgs, isAutoSync, isSetupCompleted } from './config/settings';
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
@@ -80,6 +81,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if ((e.affectsConfiguration('claudeContextSync.autoSyncIdleMinutes') ||
            e.affectsConfiguration('claudeContextSync.autoSyncMinIntervalMinutes') ||
            e.affectsConfiguration('claudeContextSync.autoSyncOnlySynced') ||
+           e.affectsConfiguration('claudeContextSync.autoSyncMemory') ||
            e.affectsConfiguration('claudeContextSync.localBackupsKeep') ||
            e.affectsConfiguration('claudeContextSync.includeSubagents')) && isAutoSync()) {
         outputChannel.appendLine('Auto Sync settings changed: restarting the watcher');
@@ -128,6 +130,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   registerConfigCommands(context, runner);
   registerHooksCommands(context, runner);
   registerRestoreBackupCommand(context, runner, localTree, statusBar, outputChannel);
+  registerMemoryCommands(context, runner, outputChannel);
 
   context.subscriptions.push(
     vscode.commands.registerCommand('claudeContextSync.refreshLocal', () => localTree.refresh()),

@@ -423,3 +423,35 @@ test('local copies kept per session go to the CLI (and the watcher) as an enviro
   assert.strictEqual(env['CLAUDE_SYNC_KEEP_LOCAL_BACKUPS'], '5');
   delete settings['localBackupsKeep'];
 });
+
+// ── 0.9.0: memory folders ────────────────────────────────────────────────────
+import { parseMemoryCheck, memorySummary } from '../commands/memoryCommands';
+
+test('memory check output is parsed and summarised', () => {
+  const rows = parseMemoryCheck([
+    'Memory: proj | ok | ok 2 | up 0 | down 0 | conflict 0 | /c/.claude/projects/-home-u-proj',
+    'Memory: react-ws | differs | ok 700 | up 147 | down 2 | conflict 1 | /c/x',
+    'Memory: gone | server only (no local folder) | ok 0 | up 0 | down 4 | conflict 0 | -',
+    '',
+    '3 project(s), 2 not in sync'
+  ].join('\n'));
+  assert.strictEqual(rows.length, 3);
+  assert.deepStrictEqual(rows[1], { project: 'react-ws', status: 'differs', ok: 700, up: 147, down: 2, conflict: 1, dirs: '/c/x' });
+  const s = memorySummary(rows);
+  assert.strictEqual(s.notInSync, 2);
+  assert.strictEqual(s.up, 147); assert.strictEqual(s.down, 2); assert.strictEqual(s.conflict, 1);  // server-only not counted
+  assert.ok(s.text.startsWith('2 of 3 project memories not in sync'));
+  assert.strictEqual(memorySummary([rows[0]]).text, 'all 1 project memories are in sync');
+});
+
+test('Auto Sync uploads memory by default; the setting turns it off', () => {
+  delete settings['autoSyncMemory'];
+  assert.ok(!getWatchArgs().includes('--no-sync-memory'));
+  settings['autoSyncMemory'] = false;
+  assert.ok(getWatchArgs().includes('--no-sync-memory'));
+  delete settings['autoSyncMemory'];
+  const pkg = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'package.json'), 'utf8'));
+  assert.strictEqual(pkg.contributes.configuration.properties['claudeContextSync.autoSyncMemory'].default, true);
+  const cmds = pkg.contributes.commands.map((c: any) => c.command);
+  assert.ok(cmds.includes('claudeContextSync.memoryCheck') && cmds.includes('claudeContextSync.memorySync'));
+});

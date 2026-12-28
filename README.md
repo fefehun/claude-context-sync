@@ -6,7 +6,7 @@
 
 **Claude Context Sync** is a CLI tool that exports and imports Claude Code sessions between devices. It solves the problem of absolute path differences between machines using a smart path-transformation system.
 
-**Current version: 0.8.8** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
+**Current version: 0.9.0** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
 
 **Features:**
 - Full session transfer: messages, file-history, and todos
@@ -36,7 +36,7 @@
 - **Fast listing of many big sessions** — a per-file cache: unchanged session files are not read at all, and growing (active) sessions only from where the previous listing stopped — a 1.1 GB session is listed in ~5 s the first time and ~0.1 s afterwards, with ~25 MB memory
 - **Same behaviour in Git and server mode** — one implementation for both (server-only by nature: users, sharing, dashboard, retention)
 - **Versions and deletion** — the server keeps the newest N versions per session; delete sessions or single versions from the dashboard, the extension or the CLI (`sync-delete`)
-- **Claude memory sync** — per-project `memory/` files travel with your pushes and are merged without overwriting
+- **Claude memory sync** — every project's `memory/` folder is checked (`memory-check`) and synced both ways file by file (`memory-sync`, pushes, pulls, and Auto Sync a minute after a change); a change is never overwritten: a file changed on two machines keeps both versions
 - **Device and session names** — every push records which device it came from and a readable session name (your `/rename` title, Claude's auto title, or the first prompt); shown in `sync-list`, the pull picker, the VSCode extension and the server dashboard, in both Git and server mode
 
 > **Platform support:** Fully tested on Windows. Linux and macOS binaries available via the VSCode extension (bundled) and GitHub Actions releases.
@@ -476,7 +476,24 @@ VSCode extension: set `claudeContextSync.serverUrl`, `claudeContextSync.serverTo
 - `hooks-install` writes the hook into the `settings.json` of every configured dir; Auto Sync watches every real `projects/` folder once;
 - `claude-sync claude-dirs` shows the dirs and groups in use.
 
-**Claude memory:** each push also uploads the project's `~/.claude/projects/<project>/memory/` files (server, or `_memory/<project>/` in the Git repo). After a pull, missing memory files are added; a file that differs keeps your local version and the remote one is saved next to it as `<name>.remote.md`.
+**Claude memory (0.9.0):** Claude Code keeps one `memory/` folder per project folder (all sessions of the folder share it); the server stores it per project name (Git: `_memory/<project>/`). Every file is compared three ways — the local copy, the remote copy and the version this machine last synced (`~/.claude-context-sync/memory-state.json`):
+
+| Situation | What happens |
+|---|---|
+| same on both sides | nothing |
+| only here / changed only here | uploaded |
+| only on the remote / changed only there | downloaded into the **existing** local project folder (the old local copy is kept in `~/.claude-context-sync/memory-backups/`) |
+| changed on both sides (or never synced and different) | **conflict, nothing is lost:** the server keeps its version and stores yours as `<name>.conflict-<device>-<time>.<ext>`; here your version stays and the remote one is saved next to it as `<name>.remote.<ext>` |
+
+The server never overwrites another machine's change and keeps every overwritten version in the project's `.history/`. Nothing is deleted on either side.
+
+```bash
+claude-sync memory-check                  # per project: ok / differs / conflict / local only / server only / ambiguous
+claude-sync memory-sync --dry-run         # what would be uploaded / downloaded
+claude-sync memory-sync                   # both ways (--up / --down / --project NAME / --project-dir DIR)
+```
+
+Pushes upload, pulls download the memory of that session's project the same way. `watch` (Auto Sync) uploads every project's memory about a minute after it changes (`--no-sync-memory` turns it off), for all projects, also ones whose sessions are not synced. A project name that belongs to several local folders is skipped (`ambiguous`). VS Code: **Check Memory Folders** / **Sync Memory Folders** in the Local Sessions `…` menu; setting `autoSyncMemory` (default on).
 
 ### Handing a session over between machines
 
@@ -786,7 +803,7 @@ claude-sync sync-pull [SESSION_ID_PREFIX] [--bundle-file FILE | --tag TEXT | --l
 | `--auto` | Non-interactive mode — no prompts, errors logged to `hook.log` |
 | `--verbose` | Write detailed steps to `~/.claude-context-sync/logs/app.log` |
 
-"Saved before overwrite" versions never count as a session's latest version, so other machines keep pulling the real latest work. After a pull this machine remembers which version its copy corresponds to: an untouched pulled session is not pushed again, and its next push is recorded as "based on" that version. The project's Claude memory is merged after the pull (missing files added; differing files saved as `<name>.remote.md`). A local backup copy of every pulled bundle is kept in `~/.claude-context-sync/backups/`.
+"Saved before overwrite" versions never count as a session's latest version, so other machines keep pulling the real latest work. After a pull this machine remembers which version its copy corresponds to: an untouched pulled session is not pushed again, and its next push is recorded as "based on" that version. The project's Claude memory is synced after the pull (see **Claude memory**: never overwrites a local change). A local backup copy of every pulled bundle is kept in `~/.claude-context-sync/backups/`.
 
 **Without session ID — interactive grouped picker:**
 
@@ -1232,6 +1249,11 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 - [x] VSCode extension: restarts watcher daemon on activation when `autoSync` was ON
 - [x] Docker support for the central server (Dockerfile + docker-compose.yml)
 - [x] Admin web dashboard at `/admin/` with session management and sharing overview
+
+### v0.9.0 (fork, server + CLI + extension)
+- [x] Memory folders: `memory-check` and two-way `memory-sync` (three-way per file, conflict copies, nothing deleted); server keeps both versions of a conflict and every overwritten version (`.history/`), lists memory projects (`GET /api/memory`); Git mode parity
+- [x] Pushes / pulls use the same conflict-aware memory sync; Auto Sync uploads every project's memory a minute after a change (`autoSyncMemory`, CLI `watch --sync-memory`, default on)
+- [x] VS Code: Check Memory Folders / Sync Memory Folders
 
 ### v0.8.8 (fork, extension + CLI only)
 - [x] Safe Auto Sync, all in Settings: only sessions synced before (`autoSyncOnlySynced`, default on; CLI `watch --only-synced` / `sync-push --only-if-synced`), once a day per session by default (`autoSyncMinIntervalMinutes` 1440, CLI default too)

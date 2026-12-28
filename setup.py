@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
     name="claude-context-sync",
-    version="0.8.8",
+    version="0.9.0",
     packages=find_packages(),
     include_package_data=True,
     install_requires=[

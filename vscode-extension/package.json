@@ -2,7 +2,7 @@
   "name": "claude-context-sync",
   "displayName": "Claude Context Sync (fefehun)",
   "description": "Sync Claude Code sessions between machines via a self-hosted server or Git — with device and session names",
-  "version": "0.8.8",
+  "version": "0.9.0",
   "publisher": "fefehun",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -129,6 +129,12 @@
           "default": 1440,
           "minimum": 1,
           "description": "Auto Sync: push the same session at most once per this many minutes (1440 = once a day). Every push stores the whole session again, so short intervals fill the server and its backups quickly.",
+          "scope": "machine"
+        },
+        "claudeContextSync.autoSyncMemory": {
+          "type": "boolean",
+          "default": true,
+          "description": "Auto Sync: upload every project's memory folder about a minute after it changes (all projects, also ones whose sessions are not synced). Never overwrites another machine's change: both versions are kept.",
           "scope": "machine"
         },
         "claudeContextSync.autoSyncOnlySynced": {
@@ -305,6 +311,16 @@
         "icon": "$(history)"
       },
       {
+        "command": "claudeContextSync.memoryCheck",
+        "title": "Claude Sync: Check Memory Folders",
+        "icon": "$(book)"
+      },
+      {
+        "command": "claudeContextSync.memorySync",
+        "title": "Claude Sync: Sync Memory Folders",
+        "icon": "$(sync)"
+      },
+      {
         "command": "claudeContextSync.toggleAutoSync",
         "title": "Claude Sync: Toggle Auto Sync",
         "icon": "$(radio-tower)"
@@ -312,6 +328,16 @@
     ],
     "menus": {
       "view/title": [
+        {
+          "command": "claudeContextSync.memoryCheck",
+          "when": "view == claudeSyncLocal",
+          "group": "2_memory@1"
+        },
+        {
+          "command": "claudeContextSync.memorySync",
+          "when": "view == claudeSyncLocal",
+          "group": "2_memory@2"
+        },
         {
           "command": "claudeContextSync.pushAll",
           "when": "view == claudeSyncLocal",

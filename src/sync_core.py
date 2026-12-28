@@ -82,8 +82,13 @@ class Backend:
     def push(self, bundle_path: Path, session_id: str, project: str, label: str, meta: Dict) -> Dict: ...
     def delete(self, prefix: str, filename: Optional[str]) -> int: ...
     def set_tag(self, version: Dict, tag: Optional[str]) -> None: ...
-    def push_memory(self, project: str, files: Dict[str, str]) -> None: ...
+    def push_memory(self, project: str, files: Dict[str, str], bases=None, device: str = "") -> Dict: ...
     def get_memory(self, project: str) -> Dict[str, str]: ...
+    def list_memory(self) -> Dict[str, Dict[str, str]]: ...
+
+    def memory_key(self, project: str) -> str:
+        """Name the remote stores a project's memory under."""
+        return project
 
 
 class ServerBackend(Backend):
@@ -126,9 +131,13 @@ class ServerBackend(Backend):
         from .server_client import set_tag
         self._call(set_tag, version["session_prefix"], version["filename"], tag)
 
-    def push_memory(self, project, files) -> None:
+    def push_memory(self, project, files, bases=None, device="") -> Dict:
         from .server_client import push_memory
-        self._call(push_memory, project, files)
+        return self._call(push_memory, project, files, bases=bases, device=device)
+
+    def list_memory(self) -> Dict[str, Dict[str, str]]:
+        from .server_client import list_memory
+        return self._call(list_memory)
 
     def get_memory(self, project) -> Dict[str, str]:
         from .server_client import get_memory
@@ -179,8 +188,17 @@ class GitBackend(Backend):
         if not self.git.set_tag(version["filename"], tag, who=_device()):
             raise NotFound(version["filename"])
 
-    def push_memory(self, project, files) -> None:
-        self.git.push_memory(project, files)
+    def push_memory(self, project, files, bases=None, device="") -> Dict:
+        self.git.ensure_repo()
+        return {"results": self.git.push_memory(project, files, bases=bases, device=device)}
+
+    def list_memory(self) -> Dict[str, Dict[str, str]]:
+        self.git.ensure_repo()
+        return self.git.list_memory()
+
+    def memory_key(self, project: str) -> str:
+        from .git_sync import readable_folder_name
+        return readable_folder_name(project)
 
     def get_memory(self, project) -> Dict[str, str]:
         return self.git.get_memory(project)
@@ -566,64 +584,42 @@ def pull_version(backend: Backend, version: Dict, *, project_path: str, force: b
 # Memory (per project)
 # ---------------------------------------------------------------------------
 
-MAX_MEMORY_FILE = 1024 * 1024
 _memory_synced: set = set()
 
 
 def read_local_memory(project_dir: Path) -> Dict[str, str]:
-    mem = Path(project_dir) / "memory"
-    files = {}
-    if mem.is_dir():
-        for f in sorted(mem.iterdir()):
-            if f.is_file() and not f.name.startswith(".") and ".remote." not in f.name \
-                    and f.stat().st_size <= MAX_MEMORY_FILE:
-                files[f.name] = f.read_text(encoding="utf-8", errors="replace")
-    return files
+    from .memory_sync import read_local_memory as _r
+    return _r(project_dir)
 
 
 def sync_memory_up(backend: Backend, project_dir: Optional[Path], project_name: str) -> int:
-    if not project_dir or not project_name or str(project_dir) in _memory_synced:
+    """After a push: upload this project's memory (conflict-aware, 0.9.0; never overwrites another machine's change)."""
+    if not project_dir or str(project_dir) in _memory_synced:
         return 0
     _memory_synced.add(str(project_dir))
     try:
-        files = read_local_memory(project_dir)
-        if files:
-            backend.push_memory(project_name, files)
-            logger.log_app(f"Memory synced up: {project_name} ({len(files)} file(s))")
-        return len(files)
+        from .memory_sync import sync
+        r = sync(backend, project_dir=Path(project_dir), up=True, down=False, device=_device(), echo=lambda *_: None)
+        if r["up"] or r["conflicts"]:
+            logger.log_app(f"Memory synced up: {project_name} ({r['up']} file(s), {len(r['conflicts'])} conflict(s))")
+        return r["up"]
     except Exception as e:
         logger.log_app(f"Memory sync up skipped for {project_name}: {e}")
         return 0
 
 
 def sync_memory_down(backend: Backend, project_dir: Optional[Path], project_name: str, echo=print) -> None:
-    """Merge remote memory without overwriting (differing files -> <name>.remote.<ext>)."""
-    if not project_dir or not project_name:
+    """After a pull: bring this project's memory down (never overwrites a local change: -> <name>.remote.<ext>)."""
+    if not project_dir:
         return
     try:
-        remote = backend.get_memory(project_name)
+        from .memory_sync import sync
+        r = sync(backend, project_dir=Path(project_dir), up=False, down=True, device=_device(), echo=lambda *_: None)
     except Exception as e:
         logger.log_app(f"Memory sync down skipped for {project_name}: {e}")
         return
-    if not remote:
-        return
-    mem = Path(project_dir) / "memory"
-    mem.mkdir(parents=True, exist_ok=True)
-    added, conflicts = 0, []
-    for name, content in remote.items():
-        if "/" in name or "\\" in name or name.startswith("."):
-            continue
-        local = mem / name
-        if not local.exists():
-            local.write_text(content, encoding="utf-8")
-            added += 1
-        elif local.read_text(encoding="utf-8", errors="replace") != content:
-            stem, dot, ext = name.rpartition(".")
-            alt = mem / (f"{stem}.remote.{ext}" if dot else f"{name}.remote")
-            alt.write_text(content, encoding="utf-8")
-            conflicts.append(alt.name)
-    if added:
-        echo(f"[OK] Memory: added {added} file(s) from the remote project memory")
-    if conflicts:
-        echo(f"[!!] Memory: {len(conflicts)} file(s) differ — remote version saved next to yours: "
-             + ", ".join(conflicts))
+    if r["down"]:
+        echo(f"[OK] Memory: {r['down']} file(s) from the remote project memory")
+    if r["conflicts"]:
+        echo(f"[!!] Memory: {len(r['conflicts'])} file(s) differ — remote version saved next to yours: "
+             + ", ".join(r["conflicts"]))
