@@ -1,8 +1,13 @@
 """
-memory_sync.py - Check and two-way sync of Claude Code project memory (0.9.0).
+memory_sync.py - Check and two-way sync of Claude Code project memory (0.9.0, per device since 0.10.0).
 
 Claude Code keeps one `memory/` folder per project folder (all sessions of the
-folder share it). The server (or the Git repo) stores it per project name.
+folder share it). The server (or the Git repo) stores it per project name AND
+per device (0.10.0): every machine syncs only its own copy
+(<project>/.devices/<device>/), so two machines that use a folder with the same
+name never mix or overwrite each other's memory. Another machine's memory comes
+only with a pull of one of its sessions (bring_session_memory): missing files
+are added, nothing is overwritten.
 
 Every file is compared three ways: the local copy (L), the remote copy (R) and
 the version this machine last synced (B, kept in memory-state.json):
@@ -10,6 +15,7 @@ the version this machine last synced (B, kept in memory-state.json):
   L == R                 -> ok
   only local  (no R)     -> up
   only remote (no L)     -> down (into the existing local project folder)
+  deleted here (no L, R == B) -> left alone (not downloaded again)
   L changed, R == B      -> up   (base B: the server updates it)
   R changed, L == B      -> down (local copy saved under memory-backups/ first)
   both changed / no B    -> conflict: the local version goes up as a conflict
@@ -35,6 +41,12 @@ BACKUP_DIR = Path.home() / ".claude-context-sync" / "memory-backups"
 
 def sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def namespace_of(device: str) -> str:
+    """The name of a device's own memory namespace on the server / in the repo."""
+    d = re.sub(r"[^A-Za-z0-9._-]+", "-", device or "unknown").strip("-.")[:100]
+    return d or "unknown"
 
 
 def remote_name(name: str) -> str:
@@ -147,7 +159,7 @@ def plan_project(local: Dict[str, str], remote_hashes: Dict[str, str], base: Dic
         elif R is None:
             plan[name] = "up"
         elif L is None:
-            plan[name] = "down"
+            plan[name] = "deleted" if R == B else "down"
         elif R == B:
             plan[name] = "up"
         elif L == B:
@@ -161,28 +173,39 @@ def plan_project(local: Dict[str, str], remote_hashes: Dict[str, str], base: Dic
 # Check and sync
 # ─────────────────────────────────────────────
 
-def _remote_projects(backend) -> Dict[str, Dict[str, str]]:
-    return backend.list_memory()
+def _remote_projects(backend, device: str) -> Tuple[Dict[str, Dict[str, str]], Dict[str, List[str]]]:
+    """(this device's {project: {file: sha}}, {project: [other devices with memory]})."""
+    ns = namespace_of(device)
+    own, others = {}, {}
+    for project, by_dev in (backend.list_memory() or {}).items():
+        if ns in by_dev:
+            own[project] = by_dev[ns]
+        others[project] = sorted(d for d, h in by_dev.items() if d and d != ns and h)
+    return own, others
 
 
-def check(backend, project: Optional[str] = None) -> List[dict]:
-    """One row per project: name, status, counts, local folders."""
-    state = load_state().get(_key(backend), {})
-    remote = _remote_projects(backend)
+def check(backend, project: Optional[str] = None, device: str = "") -> List[dict]:
+    """One row per project: name, status, counts, local folders, other devices (this device's memory only)."""
+    state = load_state().get(_key(backend, device), {})
+    remote, others = _remote_projects(backend, device)
     locals_ = local_projects(backend.memory_key)
     rows = []
     for name in sorted(set(remote) | set(locals_)):
         if project and name != project:
             continue
         dirs = locals_.get(name, [])
-        row = {"project": name, "dirs": [str(d) for d in dirs], "up": 0, "down": 0, "conflict": 0, "ok": 0}
+        row = {"project": name, "dirs": [str(d) for d in dirs], "up": 0, "down": 0, "conflict": 0, "ok": 0,
+               "deleted": 0, "devices": others.get(name, [])}
         if len(dirs) > 1:
             row["status"] = "ambiguous"
             rows.append(row)
             continue
         local = read_local_memory(dirs[0]) if dirs else {}
         if not local and name not in remote:
-            continue                                   # a project without any memory
+            if row["devices"] and not dirs:
+                row["status"] = "other devices only"
+                rows.append(row)
+            continue                                   # no memory of this device
         plan = plan_project(local, remote.get(name, {}), state.get(name, {}))
         if not dirs:
             row.update(status="server only (no local folder)", down=len(plan))
@@ -198,8 +221,8 @@ def check(backend, project: Optional[str] = None) -> List[dict]:
     return rows
 
 
-def _key(backend) -> str:
-    return f"{backend.mode}:{backend.describe()}"
+def _key(backend, device: str = "") -> str:
+    return f"{backend.mode}:{backend.describe()}#{namespace_of(device)}"
 
 
 def sync(backend, project: Optional[str] = None, up: bool = True, down: bool = True,
@@ -209,8 +232,9 @@ def sync(backend, project: Optional[str] = None, up: bool = True, down: bool = T
     Returns {"up": n, "down": n, "conflicts": [..], "skipped": [..], "projects": n}.
     """
     all_state = load_state()
-    state = all_state.setdefault(_key(backend), {})
-    remote = _remote_projects(backend)
+    state = all_state.setdefault(_key(backend, device), {})
+    remote, _others = _remote_projects(backend, device)
+    ns = namespace_of(device)
     locals_ = local_projects(backend.memory_key)
     if project_dir is not None:
         pd = Path(project_dir)
@@ -233,7 +257,7 @@ def sync(backend, project: Optional[str] = None, up: bool = True, down: bool = T
         rhash = remote.get(name, {})
         base = state.setdefault(name, {})
         plan = plan_project(local, rhash, base)
-        todo = {f: a for f, a in plan.items() if a != "ok"}
+        todo = {f: a for f, a in plan.items() if a not in ("ok", "deleted")}
         for f, a in plan.items():
             if a == "ok":
                 base[f] = rhash[f]
@@ -256,7 +280,7 @@ def sync(backend, project: Optional[str] = None, up: bool = True, down: bool = T
             if f is None or (batch and size + n > MAX_PUSH_BYTES):
                 if batch:
                     res = backend.push_memory(name, batch, bases={k: base.get(k, "") for k in batch},
-                                              device=device) or {}
+                                              device=device, namespace=ns) or {}
                     results = res.get("results", {}) if isinstance(res, dict) else {}
                     for k in batch:
                         r = str(results.get(k, "updated"))
@@ -272,7 +296,7 @@ def sync(backend, project: Optional[str] = None, up: bool = True, down: bool = T
             size += n
         # down
         if fetch:
-            content = backend.get_memory(name)
+            content = backend.get_memory(name, device=ns)
             mem = pdir / "memory"
             mem.mkdir(parents=True, exist_ok=True)
             for f in fetch:
@@ -295,3 +319,43 @@ def sync(backend, project: Optional[str] = None, up: bool = True, down: bool = T
     if not dry_run:
         save_state(all_state)
     return totals
+
+
+def bring_session_memory(backend, project_dir: Path, project_name: str, source_device: str,
+                         mode: str = "add", echo=print) -> dict:
+    """
+    After a pull: bring the memory the session's SOURCE device saved for this project
+    into the local project folder. Never overwrites: missing files are added, a file
+    that differs is saved next to the local one as <name>.remote.<ext>.
+    mode "none": nothing. Returns {"added", "same", "remote_copies", "had_local"}.
+    """
+    out = {"added": 0, "same": 0, "remote_copies": [], "had_local": 0}
+    if mode == "none" or not project_dir or not project_name:
+        return out
+    key = backend.memory_key(project_name)
+    files = backend.get_memory(key, device=namespace_of(source_device)) if source_device else {}
+    mem = Path(project_dir) / "memory"
+    local = read_local_memory(project_dir)
+    out["had_local"] = len(local)
+    if not files:
+        return out
+    mem.mkdir(parents=True, exist_ok=True)
+    for name, text in sorted(files.items()):
+        if "/" in name or "\\" in name or name.startswith("."):
+            continue
+        if name not in local:
+            (mem / name).write_text(text, encoding="utf-8")
+            out["added"] += 1
+        elif local[name] == text:
+            out["same"] += 1
+        else:
+            alt = remote_name(name)
+            (mem / alt).write_text(text, encoding="utf-8")
+            out["remote_copies"].append(alt)
+    if out["had_local"]:
+        echo(f"[!!] Memory: this folder already had {out['had_local']} memory file(s) — none was overwritten; "
+             f"from {source_device}: {out['added']} added, {out['same']} identical, "
+             f"{len(out['remote_copies'])} different (saved as *.remote.*)")
+    elif out["added"]:
+        echo(f"[OK] Memory: {out['added']} file(s) from {source_device}")
+    return out

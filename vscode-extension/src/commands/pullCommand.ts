@@ -279,6 +279,21 @@ export function registerPullCommand(
         targetProjectPath = uris[0].fsPath;
       }
 
+      // Memory (0.10.0): the target folder may already have memory (another
+      // session's). It is never overwritten; ask whether to add the session's.
+      let memoryMode: 'add' | 'none' = 'add';
+      const existingMemory = targetProjectPath ? memoryFilesIn(targetProjectPath) : 0;
+      if (existingMemory > 0) {
+        const ADD = 'Add its missing memory files', KEEP = 'Keep this folder\'s memory only';
+        const a = await vscode.window.showWarningMessage(
+          `Claude Sync: "${targetProjectPath}" already has ${existingMemory} memory file(s) (shared by every Claude ` +
+          `session started in this folder). Nothing will be overwritten. Also bring the memory of the session's ` +
+          `machine (${sourceDevice || 'unknown'})? Files missing here are added; different ones are saved next to ` +
+          'yours as <name>.remote.<ext>.', { modal: true }, ADD, KEEP);
+        if (a === undefined) { return; }
+        memoryMode = a === KEEP ? 'none' : 'add';
+      }
+
       // --no-overwrite also guards inside the CLI (e.g. if the session appeared meanwhile)
       const args = ['sync-pull', sessionPrefix,
         saveLocalFirst ? '--save-local-first' : overwrite ? '--force' : '--no-overwrite'];
@@ -290,6 +305,7 @@ export function registerPullCommand(
       if (targetProjectPath) {
         args.push('--project-path', targetProjectPath);
       }
+      args.push('--memory', memoryMode);
 
       statusBar.setState('syncing', 'Pulling...');
       let lastLine = '';
@@ -338,6 +354,10 @@ export function registerPullCommand(
               }
             });
           }
+          const memNote = /\[!!\] Memory: (.+)/.exec(result.stdout);
+          if (memNote) {
+            vscode.window.showWarningMessage(`Claude Sync: Memory — ${memNote[1]}`);
+          }
           const whereMsg = targetProjectPath
             ? ` into "${targetProjectPath}"`
             : '';
@@ -363,4 +383,19 @@ export function registerPullCommand(
       }
     })
   );
+}
+
+/** Memory files of the Claude project folder of a working folder, in every configured Claude dir (0.10.0). */
+export function memoryFilesIn(workFolder: string): number {
+  const fs = require('fs') as typeof import('fs');
+  const path = require('path') as typeof import('path');
+  const enc = workFolder.replace(/[^a-zA-Z0-9]/g, '-');
+  let n = 0;
+  for (const g of configGroups()) {
+    try {
+      n += fs.readdirSync(path.join(g.projectsDir, enc, 'memory'))
+        .filter((f: string) => !f.startsWith('.')).length;
+    } catch { /* no memory folder */ }
+  }
+  return n;
 }

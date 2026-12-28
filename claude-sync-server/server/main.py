@@ -201,22 +201,27 @@ async def push_memory(project: str, request: Request, user: dict = Depends(auth.
     except Exception:
         raise HTTPException(status_code=400, detail="Expected a JSON body")
     body = body or {}
+    ns = body.get("namespace")          # 0.10.0: the device's own memory namespace
     results = storage.save_memory(user["username"], project, body.get("files", {}),
-                                  bases=body.get("bases"), device=str(body.get("device", ""))[:100])
+                                  bases=body.get("bases"), device=str(body.get("device", ""))[:100],
+                                  ns_device=str(ns)[:100] if ns else None)
     return {"ok": True, "project": project, "files": len(results), "results": results,
             "conflicts": {n: r.split(":", 1)[1] for n, r in results.items() if r.startswith("conflict:")}}
 
 
 @app.get("/api/memory")
-def list_memory(user: dict = Depends(auth.get_current_user)):
-    """{"projects": {project: {filename: sha256}}} of all my memory projects (0.9.0)."""
-    return {"projects": storage.list_memory_projects(user["username"])}
+def list_memory(by_device: bool = False, user: dict = Depends(auth.get_current_user)):
+    """
+    {"projects": {project: {filename: sha256}}} of all my memory projects (0.9.0);
+    ?by_device=1 (0.10.0): {project: {"": shared, "<device>": {filename: sha256}}}.
+    """
+    return {"projects": storage.list_memory_projects(user["username"], by_device=by_device)}
 
 
 @app.get("/api/memory/{project}")
-def get_memory(project: str, user: dict = Depends(auth.get_current_user)):
-    """Return the memory files stored for one of my projects (+ their sha256)."""
-    files = storage.load_memory(user["username"], project)
+def get_memory(project: str, device: Optional[str] = None, user: dict = Depends(auth.get_current_user)):
+    """Return the memory files of one of my projects (+ sha256); ?device=X: that machine's own memory."""
+    files = storage.load_memory(user["username"], project, device or None)
     return {"project": project, "files": files, "hashes": {n: storage._sha(t) for n, t in files.items()}}
 
 

@@ -51,3 +51,22 @@ def test_list_projects_and_hidden_names_rejected(client, make_user):
     assert client.get("/api/memory", headers=bob).json()["projects"] == {"p1": {"a.md": sha("x")}, "p2": {"b.md": sha("y")}}
     assert client.get("/api/memory", headers=eve).json()["projects"] == {}
     assert client.post("/api/memory/p1", headers=bob, json={"files": {".history": "x"}}).status_code == 400
+
+
+def test_per_device_namespaces_never_touch_each_other_or_the_shared_memory(client, make_user):
+    bob = make_user("bob")
+    client.post("/api/memory/demo", headers=bob, json={"files": {"MEMORY.md": "shared (old clients)"}})
+    for dev, text in (("win-wsl2-minipc", "developer index"), ("linux-minipc", "integrator index")):
+        r = client.post("/api/memory/demo", headers=bob,
+                        json={"files": {"MEMORY.md": text}, "bases": {}, "device": dev, "namespace": dev}).json()
+        assert r["results"] == {"MEMORY.md": "created"}
+    get = lambda q="": client.get(f"/api/memory/demo{q}", headers=bob).json()["files"]
+    assert get("?device=win-wsl2-minipc") == {"MEMORY.md": "developer index"}
+    assert get("?device=linux-minipc") == {"MEMORY.md": "integrator index"}
+    assert get() == {"MEMORY.md": "shared (old clients)"}                      # legacy untouched
+    lst = client.get("/api/memory?by_device=1", headers=bob).json()["projects"]["demo"]
+    assert set(lst) == {"", "win-wsl2-minipc", "linux-minipc"}
+    assert lst["linux-minipc"]["MEMORY.md"] == sha("integrator index")
+    assert client.get("/api/memory", headers=bob).json()["projects"]["demo"] == {"MEMORY.md": sha("shared (old clients)")}
+    bad = client.post("/api/memory/demo", headers=bob, json={"files": {"a.md": "x"}, "namespace": "../x"})
+    assert bad.status_code == 400

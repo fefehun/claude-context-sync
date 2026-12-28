@@ -834,11 +834,14 @@ def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, ve
 @click.option('--copy-label', default=None, help='With --as-copy: label for the title')
 @click.option('--save-local-first', is_flag=True, default=False,
               help='If the session exists locally: push the local state as a tagged (kept) version first, then overwrite')
+@click.option('--memory', 'memory_mode', type=click.Choice(['add', 'none']), default='add', show_default=True,
+              help="Memory of the session's source device: add = only files missing here (nothing is "
+                   "overwritten; different ones saved as *.remote.*), none = leave this folder's memory alone")
 @click.option('--target-dir', default=None,
               help='Claude config dir to import NEW sessions into when several are configured '
                    '(a session that already exists stays in its dir; default: the first configured dir)')
 def sync_pull(session_id_prefix, repo, force, project_path, latest, auto, verbose, pull_all, bundle_file,
-              tag_name, no_overwrite, as_copy, copy_label, save_local_first, target_dir):
+              tag_name, no_overwrite, as_copy, copy_label, save_local_first, memory_mode, target_dir):
     """Pull a session version and import it (same behaviour in git and server mode).
 
     Without SESSION_ID_PREFIX an interactive grouped picker is shown: choose
@@ -886,7 +889,7 @@ def sync_pull(session_id_prefix, repo, force, project_path, latest, auto, verbos
                     continue
                 try:
                     pull_version(backend, v, project_path=resolved, force=force, as_copy=as_copy,
-                                 copy_label=copy_label, target_dir=target_dir, echo=click.echo)
+                                 copy_label=copy_label, target_dir=target_dir, memory=memory_mode, echo=click.echo)
                     click.echo(f"  [OK] {g['session_prefix']}  {g['session_name']}")
                     ok += 1
                 except Exception as e:
@@ -921,6 +924,7 @@ def sync_pull(session_id_prefix, repo, force, project_path, latest, auto, verbos
             click.echo(f"[OK] Version: {version['filename']}  [{version.get('device') or '?'}]{label}\n")
         r = pull_version(backend, version, project_path=resolved, force=force, as_copy=as_copy,
                          copy_label=copy_label, save_local_first=save_local_first, target_dir=target_dir,
+                         memory=memory_mode,
                          passphrase_prompt=None if auto else
                          (lambda: click.prompt("Bundle is encrypted. Enter passphrase", hide_input=True)),
                          echo=click.echo)
@@ -1257,7 +1261,7 @@ def crypto_setup():
 @click.option('--repo', default=None, help='Git repository URL (or use configured default)')
 @click.option('--project', default=None, help='Only this project (name as on the server)')
 def memory_check(repo, project):
-    """Compare every project's Claude memory folder with the server / Git copy (read only).
+    """Compare every project's Claude memory folder with THIS device's copy on the server / in Git (read only).
 
     One line per project: ok | differs | conflict | local only | server only | ambiguous,
     with the number of files to upload, to download and in conflict.
@@ -1265,7 +1269,8 @@ def memory_check(repo, project):
     from .memory_sync import check
     from .server_client import ServerUnavailable
     try:
-        rows = check(_backend(repo), project=project)
+        from .session_meta import get_device_name
+        rows = check(_backend(repo), project=project, device=get_device_name())
     except ServerUnavailable as e:
         click.echo(f"[ERROR] {e}", err=True)
         sys.exit(1)
@@ -1277,7 +1282,8 @@ def memory_check(repo, project):
         if r["status"] != "ok":
             bad += 1
         click.echo(f"Memory: {r['project']} | {r['status']} | ok {r['ok']} | up {r['up']} | down {r['down']} | "
-                   f"conflict {r['conflict']} | {', '.join(r['dirs']) or '-'}")
+                   f"conflict {r['conflict']} | {', '.join(r['dirs']) or '-'} | other devices: "
+                   f"{', '.join(r.get('devices', [])) or '-'}")
     click.echo(f"\n{len(rows)} project(s), {bad} not in sync" + (" — run: claude-sync memory-sync" if bad else ""))
 
 

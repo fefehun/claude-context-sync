@@ -304,8 +304,15 @@ class GitSync:
 
     MEMORY_ROOT = "_memory"
 
+    DEVICES_DIR = ".devices"
+
+    @staticmethod
+    def _safe_device(device: str) -> str:
+        d = re.sub(r"[^A-Za-z0-9._-]+", "-", device or "unknown").strip("-.")[:100]
+        return d or "unknown"
+
     def push_memory(self, project_name: str, files: Dict[str, str], bases: Optional[Dict[str, str]] = None,
-                    device: str = "") -> Dict[str, str]:
+                    device: str = "", namespace: Optional[str] = None) -> Dict[str, str]:
         """
         Upsert a project's Claude memory files under _memory/<project>/ and commit + push if changed.
         Same rules as the server (0.9.0): with `bases` a file changed meanwhile by another machine
@@ -317,6 +324,8 @@ class GitSync:
         self.ensure_repo()
         folder = readable_folder_name(project_name)
         root = self.local_dir / self.MEMORY_ROOT / folder
+        if namespace:                                   # 0.10.0: this device's own memory
+            root = root / self.DEVICES_DIR / self._safe_device(namespace)
         root.mkdir(parents=True, exist_ok=True)
         import hashlib
         ts = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -347,24 +356,34 @@ class GitSync:
             self._push()
         return results
 
-    def list_memory(self) -> Dict[str, Dict[str, str]]:
-        """{project folder: {filename: sha256}} of all memory folders in the repo."""
+    def list_memory(self) -> Dict[str, Dict[str, Dict[str, str]]]:
+        """{project folder: {"": shared hashes, "<device>": hashes}} of all memory folders in the repo."""
         import hashlib
+
+        def hashes(d: Path) -> Dict[str, str]:
+            return {f.name: hashlib.sha256(f.read_text(encoding="utf-8", errors="replace").encode("utf-8")).hexdigest()
+                    for f in sorted(d.iterdir()) if f.is_file() and not f.name.startswith(".")}
         root = self.local_dir / self.MEMORY_ROOT
         out = {}
         if root.is_dir():
             for d in sorted(root.iterdir()):
                 if d.is_dir() and not d.name.startswith("."):
-                    out[d.name] = {f.name: hashlib.sha256(f.read_text(encoding="utf-8", errors="replace")
-                                                           .encode("utf-8")).hexdigest()
-                                   for f in sorted(d.iterdir()) if f.is_file() and not f.name.startswith(".")}
+                    entry = {"": hashes(d)}
+                    devs = d / self.DEVICES_DIR
+                    if devs.is_dir():
+                        for dev in sorted(devs.iterdir()):
+                            if dev.is_dir() and not dev.name.startswith("."):
+                                entry[dev.name] = hashes(dev)
+                    out[d.name] = entry
         return out
 
-    def get_memory(self, project_name: str) -> Dict[str, str]:
-        """Return {filename: content} of a project's memory stored in the repo."""
+    def get_memory(self, project_name: str, device: Optional[str] = None) -> Dict[str, str]:
+        """Return {filename: content} of a project's memory stored in the repo (device: that machine's own)."""
         root = self.local_dir / self.MEMORY_ROOT / readable_folder_name(project_name)
-        if not root.is_dir():
+        if not root.is_dir() and not device:
             root = self.local_dir / self.MEMORY_ROOT / sanitize_project_name(project_name)  # pre-0.8.0
+        if device:
+            root = root / self.DEVICES_DIR / self._safe_device(device)
         if not root.is_dir():
             return {}
         return {f.name: f.read_text(encoding="utf-8", errors="replace")

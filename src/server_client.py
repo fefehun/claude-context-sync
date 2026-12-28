@@ -299,7 +299,8 @@ def delete_session(session_prefix: str, filename: Optional[str] = None) -> dict:
     return resp.json()
 
 
-def push_memory(project: str, files: dict, bases: Optional[dict] = None, device: str = "") -> dict:
+def push_memory(project: str, files: dict, bases: Optional[dict] = None, device: str = "",
+                namespace: Optional[str] = None) -> dict:
     """
     Upload the Claude memory files of a project. With `bases` ({name: sha256 last synced})
     the server stores a file changed meanwhile by another machine as a conflict copy.
@@ -310,6 +311,8 @@ def push_memory(project: str, files: dict, bases: Optional[dict] = None, device:
     body = {"files": files}
     if bases is not None:
         body.update(bases=bases, device=device)
+    if namespace:
+        body["namespace"] = namespace        # 0.10.0: this device's own memory
     resp = requests.post(f"{url}/api/memory/{quote(project, safe='')}", headers=_headers(),
                          json=body, timeout=120)
     resp.raise_for_status()
@@ -317,22 +320,28 @@ def push_memory(project: str, files: dict, bases: Optional[dict] = None, device:
 
 
 def list_memory() -> dict:
-    """{project: {filename: sha256}} of all my memory projects (0.9.0 servers)."""
+    """{project: {"": shared hashes, "<device>": {filename: sha256}}} (0.10.0 servers)."""
     import requests
     url = get_server_url()
-    resp = requests.get(f"{url}/api/memory", headers=_headers(), timeout=60)
+    resp = requests.get(f"{url}/api/memory", headers=_headers(), params={"by_device": 1}, timeout=60)
     if resp.status_code in (404, 405):
-        raise RuntimeError("The server is too old for memory check/sync (needs 0.9.0)")
+        raise RuntimeError("The server is too old for memory check/sync (needs 0.10.0)")
     resp.raise_for_status()
-    return resp.json().get("projects", {})
+    projects = resp.json().get("projects", {})
+    # a 0.9.0 server ignores by_device: {project: {file: sha}} -> treat it as shared only
+    if any(isinstance(v, dict) and v and not all(isinstance(x, dict) for x in v.values())
+           for v in projects.values()):
+        raise RuntimeError("The server is too old for per-device memory (needs 0.10.0)")
+    return projects
 
 
-def get_memory(project: str) -> dict:
+def get_memory(project: str, device: Optional[str] = None) -> dict:
     """Return {filename: content} of a project's memory on the server ({} if none/unsupported)."""
     import requests
     from urllib.parse import quote
     url = get_server_url()
-    resp = requests.get(f"{url}/api/memory/{quote(project, safe='')}", headers=_headers(), timeout=60)
+    resp = requests.get(f"{url}/api/memory/{quote(project, safe='')}", headers=_headers(),
+                        params={"device": device} if device else None, timeout=60)
     if resp.status_code == 404:
         return {}
     resp.raise_for_status()

@@ -577,8 +577,24 @@ def _conflict_name(name: str, device: str, ts: str) -> str:
     return f"{stem}.conflict-{dev}-{ts}" + (f".{ext}" if ext else "")
 
 
+DEVICES_DIR = ".devices"             # per-device memory: <project>/.devices/<device>/ (0.10.0)
+
+
+def _memory_root(username: str, project: str, ns_device: Optional[str] = None) -> Path:
+    """The project's shared (legacy) memory folder, or the per-device one when ns_device is given."""
+    safe_component(username, "username")
+    safe_component(project, "project")
+    root = _ensure_inside(MEMORY_DIR / username / project, MEMORY_DIR)
+    if ns_device:
+        safe_component(ns_device, "device")
+        if ns_device.startswith("."):
+            raise InvalidPathComponent("Invalid device")
+        root = _ensure_inside(root / DEVICES_DIR / ns_device, root)
+    return root
+
+
 def save_memory(username: str, project: str, files: dict, bases: Optional[dict] = None,
-                device: str = "") -> dict:
+                device: str = "", ns_device: Optional[str] = None) -> dict:
     """
     Upsert memory files of a project; never deletes and never loses a version.
 
@@ -588,9 +604,9 @@ def save_memory(username: str, project: str, files: dict, bases: Optional[dict] 
     <stem>.conflict-<device>-<time>.<ext> instead of overwriting. Without bases
     (older clients) the file is overwritten. Every overwritten version is kept
     in <project>/.history/. Returns {name: created|updated|unchanged|conflict:<copy>}.
+    ns_device (0.10.0 clients): store in the device's own namespace
+    <project>/.devices/<device>/, so two machines never touch each other's files.
     """
-    safe_component(username, "username")
-    safe_component(project, "project")
     if not isinstance(files, dict):
         raise InvalidPathComponent("files must be an object")
     if bases is not None and not isinstance(bases, dict):
@@ -608,7 +624,7 @@ def save_memory(username: str, project: str, files: dict, bases: Optional[dict] 
         total += size
     if total > MAX_MEMORY_TOTAL:
         raise InvalidPathComponent("memory push too large")
-    root = _ensure_inside(MEMORY_DIR / username / project, MEMORY_DIR)
+    root = _memory_root(username, project, ns_device)
     root.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     results = {}
@@ -641,26 +657,43 @@ def save_memory(username: str, project: str, files: dict, bases: Optional[dict] 
     return results
 
 
-def memory_hashes(username: str, project: str) -> dict:
+def memory_hashes(username: str, project: str, ns_device: Optional[str] = None) -> dict:
     """{filename: sha256} of a project's memory ({} if none)."""
-    return {name: _sha(text) for name, text in load_memory(username, project).items()}
+    return {name: _sha(text) for name, text in load_memory(username, project, ns_device).items()}
 
 
-def list_memory_projects(username: str) -> dict:
-    """{project: {filename: sha256}} of every memory project of a user."""
+def memory_devices(username: str, project: str) -> list:
+    root = _memory_root(username, project) / DEVICES_DIR
+    return sorted(d.name for d in root.iterdir() if d.is_dir() and not d.name.startswith(".")) \
+        if root.is_dir() else []
+
+
+def list_memory_projects(username: str, by_device: bool = False) -> dict:
+    """
+    {project: {filename: sha256}} of every memory project of a user (shared memory);
+    by_device: {project: {"": shared hashes, "<device>": hashes, ...}}.
+    """
     safe_component(username, "username")
     base = MEMORY_DIR / username
     if not base.is_dir():
         return {}
-    return {d.name: memory_hashes(username, d.name) for d in sorted(base.iterdir())
-            if d.is_dir() and not d.name.startswith(".")}
+    out = {}
+    for d in sorted(base.iterdir()):
+        if not d.is_dir() or d.name.startswith("."):
+            continue
+        if by_device:
+            entry = {"": memory_hashes(username, d.name)}
+            for dev in memory_devices(username, d.name):
+                entry[dev] = memory_hashes(username, d.name, dev)
+            out[d.name] = entry
+        else:
+            out[d.name] = memory_hashes(username, d.name)
+    return out
 
 
-def load_memory(username: str, project: str) -> dict:
-    """Return {filename: content} of a project's memory ({} if none)."""
-    safe_component(username, "username")
-    safe_component(project, "project")
-    root = _ensure_inside(MEMORY_DIR / username / project, MEMORY_DIR)
+def load_memory(username: str, project: str, ns_device: Optional[str] = None) -> dict:
+    """Return {filename: content} of a project's memory ({} if none); ns_device: that device's own memory."""
+    root = _memory_root(username, project, ns_device)
     if not root.is_dir():
         return {}
     out = {}

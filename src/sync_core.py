@@ -82,8 +82,9 @@ class Backend:
     def push(self, bundle_path: Path, session_id: str, project: str, label: str, meta: Dict) -> Dict: ...
     def delete(self, prefix: str, filename: Optional[str]) -> int: ...
     def set_tag(self, version: Dict, tag: Optional[str]) -> None: ...
-    def push_memory(self, project: str, files: Dict[str, str], bases=None, device: str = "") -> Dict: ...
-    def get_memory(self, project: str) -> Dict[str, str]: ...
+    def push_memory(self, project: str, files: Dict[str, str], bases=None, device: str = "",
+                    namespace: Optional[str] = None) -> Dict: ...
+    def get_memory(self, project: str, device: Optional[str] = None) -> Dict[str, str]: ...
     def list_memory(self) -> Dict[str, Dict[str, str]]: ...
 
     def memory_key(self, project: str) -> str:
@@ -131,17 +132,17 @@ class ServerBackend(Backend):
         from .server_client import set_tag
         self._call(set_tag, version["session_prefix"], version["filename"], tag)
 
-    def push_memory(self, project, files, bases=None, device="") -> Dict:
+    def push_memory(self, project, files, bases=None, device="", namespace=None) -> Dict:
         from .server_client import push_memory
-        return self._call(push_memory, project, files, bases=bases, device=device)
+        return self._call(push_memory, project, files, bases=bases, device=device, namespace=namespace)
 
     def list_memory(self) -> Dict[str, Dict[str, str]]:
         from .server_client import list_memory
         return self._call(list_memory)
 
-    def get_memory(self, project) -> Dict[str, str]:
+    def get_memory(self, project, device=None) -> Dict[str, str]:
         from .server_client import get_memory
-        return self._call(get_memory, project)
+        return self._call(get_memory, project, device)
 
 
 class GitBackend(Backend):
@@ -188,9 +189,9 @@ class GitBackend(Backend):
         if not self.git.set_tag(version["filename"], tag, who=_device()):
             raise NotFound(version["filename"])
 
-    def push_memory(self, project, files, bases=None, device="") -> Dict:
+    def push_memory(self, project, files, bases=None, device="", namespace=None) -> Dict:
         self.git.ensure_repo()
-        return {"results": self.git.push_memory(project, files, bases=bases, device=device)}
+        return {"results": self.git.push_memory(project, files, bases=bases, device=device, namespace=namespace)}
 
     def list_memory(self) -> Dict[str, Dict[str, str]]:
         self.git.ensure_repo()
@@ -200,8 +201,8 @@ class GitBackend(Backend):
         from .git_sync import readable_folder_name
         return readable_folder_name(project)
 
-    def get_memory(self, project) -> Dict[str, str]:
-        return self.git.get_memory(project)
+    def get_memory(self, project, device=None) -> Dict[str, str]:
+        return self.git.get_memory(project, device=device)
 
 
 def resolve_repo(repo_option: Optional[str]) -> str:
@@ -529,9 +530,10 @@ def push_session(backend: Backend, session_id: str, *, compress: bool = True, en
 def pull_version(backend: Backend, version: Dict, *, project_path: str, force: bool = False,
                  no_overwrite: bool = True, as_copy: bool = False, copy_label: Optional[str] = None,
                  save_local_first: bool = False, passphrase_prompt=None,
-                 target_dir: Optional[str] = None, echo=print) -> Dict:
+                 target_dir: Optional[str] = None, memory: str = "add", echo=print) -> Dict:
     """
-    Import one version. Never overwrites a local session unless `force` (or
+    Import one version. memory: "add" brings the memory the session's source device
+    saved (missing files only, never overwrites), "none" leaves the folder's memory alone. Never overwrites a local session unless `force` (or
     `save_local_first`, which first pushes the local state as a tagged version).
     Returns {"session_id", "project_dir", "saved_local": filename or ""}.
     """
@@ -574,7 +576,8 @@ def pull_version(backend: Backend, version: Dict, *, project_path: str, force: b
         # The imported copy corresponds to this version: it is the parent of the
         # next push from this machine, and an untouched copy isn't re-pushed.
         record_state(backend, new_sid, project_dir, version["filename"])
-        sync_memory_down(backend, project_dir, getattr(importer, "last_project_name", ""), echo=echo)
+        sync_memory_down(backend, project_dir, getattr(importer, "last_project_name", ""), echo=echo,
+                         source_device=version.get("device", ""), mode=memory)
         return {"session_id": new_sid, "project_dir": str(project_dir or ""), "saved_local": saved}
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -608,18 +611,18 @@ def sync_memory_up(backend: Backend, project_dir: Optional[Path], project_name: 
         return 0
 
 
-def sync_memory_down(backend: Backend, project_dir: Optional[Path], project_name: str, echo=print) -> None:
-    """After a pull: bring this project's memory down (never overwrites a local change: -> <name>.remote.<ext>)."""
+def sync_memory_down(backend: Backend, project_dir: Optional[Path], project_name: str, echo=print,
+                     source_device: str = "", mode: str = "add") -> None:
+    """
+    After a pull (0.10.0): bring the memory the session's source device saved for this
+    project. Never overwrites: missing files added, different ones saved as <name>.remote.<ext>,
+    and it says so when the folder already had memory.
+    """
     if not project_dir:
         return
     try:
-        from .memory_sync import sync
-        r = sync(backend, project_dir=Path(project_dir), up=False, down=True, device=_device(), echo=lambda *_: None)
+        from .memory_sync import bring_session_memory, project_name_of_dir
+        name = project_name or project_name_of_dir(Path(project_dir))
+        bring_session_memory(backend, Path(project_dir), name, source_device or _device(), mode=mode, echo=echo)
     except Exception as e:
         logger.log_app(f"Memory sync down skipped for {project_name}: {e}")
-        return
-    if r["down"]:
-        echo(f"[OK] Memory: {r['down']} file(s) from the remote project memory")
-    if r["conflicts"]:
-        echo(f"[!!] Memory: {len(r['conflicts'])} file(s) differ — remote version saved next to yours: "
-             + ", ".join(r["conflicts"]))

@@ -34,7 +34,7 @@ def test_git_push_list_pull_memory_delete(home, tmp_path, git_remote):
     body = subprocess.run(["git", "log", "-1", "--format=%b"], cwd=insp, capture_output=True, text=True).stdout
     log_all = subprocess.run(["git", "log", "--format=%s"], cwd=insp, capture_output=True, text=True).stdout
     assert any(l.startswith("sync: session 097f3474 | ") for l in log_all.splitlines())
-    assert (insp / "_memory" / "projA" / "MEMORY.md").exists()
+    assert (insp / "_memory" / "projA" / ".devices" / "laptop" / "MEMORY.md").exists()   # 0.10.0: per device
     listing = run_cli(home, "sync-list", "--repo", git_remote).stdout
     assert "Found 1 bundle" in listing and "[laptop]" in listing and "Login bug fix" in listing
     assert "— projA" in listing
