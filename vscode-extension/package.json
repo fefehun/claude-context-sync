@@ -2,7 +2,7 @@
   "name": "claude-context-sync",
   "displayName": "Claude Context Sync (fefehun)",
   "description": "Sync Claude Code sessions between machines via a self-hosted server or Git — with device and session names",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "publisher": "fefehun",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -134,7 +134,13 @@
         "claudeContextSync.autoSyncMemory": {
           "type": "boolean",
           "default": true,
-          "description": "Auto Sync: upload every project's memory folder about a minute after it changes (all projects, also ones whose sessions are not synced). Never overwrites another machine's change: both versions are kept.",
+          "description": "Auto Sync: upload a project's memory folder about a minute after it changes (upload only, into this machine's own copy; never downloads).",
+          "scope": "machine"
+        },
+        "claudeContextSync.memoryOnlySynced": {
+          "type": "boolean",
+          "default": true,
+          "description": "Memory upload / check / Auto Sync only for projects that have a session this machine pushed or pulled. Off: every project with a memory folder.",
           "scope": "machine"
         },
         "claudeContextSync.autoSyncOnlySynced": {
@@ -317,8 +323,13 @@
       },
       {
         "command": "claudeContextSync.memorySync",
-        "title": "Claude Sync: Sync Memory Folders",
+        "title": "Claude Sync: Sync Memory Folders (upload)",
         "icon": "$(sync)"
+      },
+      {
+        "command": "claudeContextSync.memoryPull",
+        "title": "Claude Sync: Pull Memory…",
+        "icon": "$(cloud-download)"
       },
       {
         "command": "claudeContextSync.toggleAutoSync",
@@ -337,6 +348,11 @@
           "command": "claudeContextSync.memorySync",
           "when": "view == claudeSyncLocal",
           "group": "2_memory@2"
+        },
+        {
+          "command": "claudeContextSync.memoryPull",
+          "when": "view == claudeSyncLocal",
+          "group": "2_memory@3"
         },
         {
           "command": "claudeContextSync.pushAll",

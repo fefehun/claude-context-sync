@@ -34,53 +34,52 @@ export function parseMemoryCheck(stdout: string): MemoryRow[] {
 }
 
 export function memorySummary(rows: MemoryRow[]): { notInSync: number; up: number; down: number; conflict: number; text: string } {
-  // only THIS machine's memory is synced; other machines' memory is never pulled in by a sync
-  const bad = rows.filter(r => r.status !== 'ok' && r.status !== 'other devices only');
-  const syncable = rows.filter(r => !r.status.startsWith('server only') && r.status !== 'ambiguous' &&
-                                    r.status !== 'other devices only');
+  // the sync only UPLOADS this machine's memory (0.10.1); "server has more" is information (Pull Memory)
+  const syncable = rows.filter(r => r.status !== 'ambiguous');
+  const bad = syncable.filter(r => r.up > 0 || r.conflict > 0);
   const up = syncable.reduce((n, r) => n + r.up, 0);
   const down = syncable.reduce((n, r) => n + r.down, 0);
   const conflict = syncable.reduce((n, r) => n + r.conflict, 0);
   const text = bad.length === 0
-    ? `all ${rows.length} project memories are in sync`
-    : `${bad.length} of ${rows.length} project memories of this machine not in sync: ${up} file(s) to upload, ${down} to download` +
-      (conflict ? `, ${conflict} in conflict (both versions will be kept)` : '');
+    ? `all ${rows.length} project memories of this machine are saved`
+    : `${bad.length} of ${rows.length} project memories of this machine need an upload: ${up} file(s)` +
+      (conflict ? `, ${conflict} changed on the server too (both versions will be kept there)` : '');
   return { notInSync: bad.length, up, down, conflict, text };
+}
+
+function allArg(): string[] {
+  return vscode.workspace.getConfiguration('claudeContextSync').get<boolean>('memoryOnlySynced', true) ? [] : ['--all-projects'];
 }
 
 export function registerMemoryCommands(context: vscode.ExtensionContext, runner: CliRunner,
                                        outputChannel: vscode.OutputChannel): void {
-  async function check(): Promise<MemoryRow[] | undefined> {
-    const r = await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: 'Claude Sync: Checking memory folders...' },
-      () => runner.run(['memory-check'], { timeoutMs: getTransferTimeoutMs() }));
-    outputChannel.appendLine(r.stdout);
+  async function run(args: string[], title: string) {
+    const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title },
+      () => runner.run(args, { timeoutMs: getTransferTimeoutMs() }));
+    outputChannel.appendLine(r.stdout + r.stderr);
     if (r.exitCode !== 0) {
-      vscode.window.showErrorMessage(`Claude Sync: Memory check failed — ${(r.stderr || r.stdout).trim().split('\n').pop()}`);
+      vscode.window.showErrorMessage(`Claude Sync: ${title.replace('...', '')} failed — ${(r.stderr || r.stdout).trim().split('\n').pop()}`);
       return undefined;
     }
-    return parseMemoryCheck(r.stdout);
+    return r;
   }
 
-  async function sync(rows: MemoryRow[]): Promise<void> {
+  async function check(): Promise<MemoryRow[] | undefined> {
+    const r = await run(['memory-check', ...allArg()], 'Claude Sync: Checking memory folders...');
+    return r ? parseMemoryCheck(r.stdout) : undefined;
+  }
+
+  async function upload(rows: MemoryRow[]): Promise<void> {
     const s = memorySummary(rows);
     const answer = await vscode.window.showWarningMessage(
-      `Claude Sync: Sync this machine's memory folders? ${s.text}. Each machine keeps its own copy on the server; ` +
-      'other machines\' memory is never mixed in. Nothing is deleted or overwritten.', { modal: true }, 'Sync memory');
-    if (answer !== 'Sync memory') { return; }
-    const r = await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: 'Claude Sync: Syncing memory folders...' },
-      () => runner.run(['memory-sync'], { timeoutMs: getTransferTimeoutMs() }));
-    outputChannel.appendLine(r.stdout + r.stderr);
-    const last = r.stdout.split('\n').filter(l => l.startsWith('[OK]') || l.startsWith('[!!]')).join(' ');
-    if (r.exitCode !== 0) {
-      vscode.window.showErrorMessage(`Claude Sync: Memory sync failed — ${(r.stderr || r.stdout).trim().split('\n').pop()}`);
-    } else if (r.stdout.includes('[!!]')) {
-      vscode.window.showWarningMessage(`Claude Sync: ${last} — details in the output.`, 'Show output')
-        .then(a => { if (a) { outputChannel.show(); } });
-    } else {
-      vscode.window.showInformationMessage(`Claude Sync: ${last || 'memory folders in sync'}`);
-    }
+      `Claude Sync: Upload this machine's memory? ${s.text}. It only uploads (nothing here changes) into this ` +
+      'machine\'s own copy on the server; other machines\' memory is never touched.', { modal: true }, 'Upload memory');
+    if (answer !== 'Upload memory') { return; }
+    const r = await run(['memory-sync', ...allArg()], 'Claude Sync: Uploading memory folders...');
+    if (!r) { return; }
+    const lines = r.stdout.split('\n').filter(l => /^\[(OK|!!|--)\]/.test(l)).join(' ');
+    (r.stdout.includes('[!!]') ? vscode.window.showWarningMessage : vscode.window.showInformationMessage)(
+      `Claude Sync: ${lines || 'memory saved'}`);
   }
 
   context.subscriptions.push(
@@ -88,22 +87,44 @@ export function registerMemoryCommands(context: vscode.ExtensionContext, runner:
       const rows = await check();
       if (!rows) { return; }
       const s = memorySummary(rows);
+      const more = rows.filter(r => r.down > 0).length;
+      const info = more ? ` ${more} project(s) have files on the server that are missing here (Pull Memory…).` : '';
       if (s.notInSync === 0) {
-        vscode.window.showInformationMessage(`Claude Sync: ${s.text}.`);
+        vscode.window.showInformationMessage(`Claude Sync: ${s.text}.${info}`);
         return;
       }
-      const a = await vscode.window.showWarningMessage(`Claude Sync: ${s.text}.`, 'Sync now', 'Show details');
-      if (a === 'Sync now') { await sync(rows); }
+      const a = await vscode.window.showWarningMessage(`Claude Sync: ${s.text}.${info}`, 'Upload now', 'Show details');
+      if (a === 'Upload now') { await upload(rows); }
       if (a === 'Show details') { outputChannel.show(); }
     }),
     vscode.commands.registerCommand('claudeContextSync.memorySync', async () => {
       const rows = await check();
       if (!rows) { return; }
       if (memorySummary(rows).notInSync === 0) {
-        vscode.window.showInformationMessage('Claude Sync: all project memories are in sync.');
+        vscode.window.showInformationMessage('Claude Sync: all project memories of this machine are saved.');
         return;
       }
-      await sync(rows);
+      await upload(rows);
+    }),
+    vscode.commands.registerCommand('claudeContextSync.memoryPull', async () => {
+      const dry = await run(['memory-sync', '--down', '--dry-run', ...allArg()], 'Claude Sync: Looking for memory to pull...');
+      if (!dry) { return; }
+      const files = dry.stdout.split('\n').filter(l => l.includes('WOULD DOWN')).map(l => l.replace(/^\s*WOULD DOWN\s+/, ''));
+      if (files.length === 0) {
+        vscode.window.showInformationMessage('Claude Sync: nothing to pull — no file of this machine\'s saved memory is missing here.');
+        return;
+      }
+      outputChannel.appendLine('Pull Memory would download:\n  ' + files.join('\n  '));
+      const shown = files.slice(0, 8).join(', ') + (files.length > 8 ? `, … (+${files.length - 8}, see output)` : '');
+      const a = await vscode.window.showWarningMessage(
+        `Claude Sync: Pull ${files.length} memory file(s) that are missing here from this machine's saved copy? ` +
+        `Existing files are never overwritten. ${shown}`, { modal: true }, 'Pull memory', 'Show list');
+      if (a === 'Show list') { outputChannel.show(); return; }
+      if (a !== 'Pull memory') { return; }
+      const r = await run(['memory-sync', '--down', ...allArg()], 'Claude Sync: Pulling memory...');
+      if (r) {
+        vscode.window.showInformationMessage(`Claude Sync: ${r.stdout.split('\n').find(l => l.startsWith('[OK]')) || 'done'}`);
+      }
     })
   );
 }

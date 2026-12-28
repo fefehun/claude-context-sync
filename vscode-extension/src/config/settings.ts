@@ -74,6 +74,7 @@ export function getWatchArgs(): string[] {
   if (isIncludeSubagents()) { args.push('--with-subagents'); }
   if (cfg().get<boolean>('autoSyncOnlySynced', true)) { args.push('--only-synced'); }
   if (!cfg().get<boolean>('autoSyncMemory', true)) { args.push('--no-sync-memory'); }
+  if (!cfg().get<boolean>('memoryOnlySynced', true)) { args.push('--memory-all-projects'); }
   return args;
 }
 

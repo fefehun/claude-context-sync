@@ -82,6 +82,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
            e.affectsConfiguration('claudeContextSync.autoSyncMinIntervalMinutes') ||
            e.affectsConfiguration('claudeContextSync.autoSyncOnlySynced') ||
            e.affectsConfiguration('claudeContextSync.autoSyncMemory') ||
+           e.affectsConfiguration('claudeContextSync.memoryOnlySynced') ||
            e.affectsConfiguration('claudeContextSync.localBackupsKeep') ||
            e.affectsConfiguration('claudeContextSync.includeSubagents')) && isAutoSync()) {
         outputChannel.appendLine('Auto Sync settings changed: restarting the watcher');

@@ -110,10 +110,12 @@ def _record_last_sync(session_id: str, status: str):
     LAST_SYNC_FILE.write_text(json.dumps(data, indent=2))
 
 
-def _push_memory(project_dir: str, repo_url: Optional[str]):
-    """Upload one project's memory (conflict-aware: never overwrites another machine's change)."""
+def _push_memory(project_dir: str, repo_url: Optional[str], all_projects: bool = False):
+    """Upload one project's memory (upload only; only synced projects unless all_projects)."""
     exe = _resolve_executable()
-    args = [exe, "memory-sync", "--up", "--auto", "--project-dir", project_dir]
+    args = [exe, "memory-sync", "--auto", "--project-dir", project_dir]
+    if all_projects:
+        args.append("--all-projects")
     if repo_url:
         args += ["--repo", repo_url]
     try:
@@ -165,8 +167,10 @@ class _DebounceHandler(_BaseHandler):
 
     def __init__(self, repo_url: Optional[str], debounce_seconds: float,
                  min_interval_seconds: float = DEFAULT_MIN_INTERVAL_SECONDS,
-                 with_subagents: bool = False, only_synced: bool = False, sync_memory: bool = True):
+                 with_subagents: bool = False, only_synced: bool = False, sync_memory: bool = True,
+                 memory_all_projects: bool = False):
         super().__init__()
+        self.memory_all_projects = memory_all_projects
         self.with_subagents = with_subagents
         self.only_synced = only_synced
         self.sync_memory = sync_memory
@@ -217,7 +221,7 @@ class _DebounceHandler(_BaseHandler):
                 for d in mem:
                     del self._memory_pending[d]
             for d in mem:
-                _push_memory(d, self.repo_url)
+                _push_memory(d, self.repo_url, self.memory_all_projects)
             for sid in to_push:
                 self._last_push[sid] = time.monotonic()
                 _push_session(sid, self.repo_url, self.with_subagents, self.only_synced)
@@ -236,7 +240,8 @@ class SessionWatcher:
     def __init__(self, repo_url: Optional[str] = None,
                  debounce_seconds: float = DEFAULT_IDLE_SECONDS,
                  min_interval_seconds: float = DEFAULT_MIN_INTERVAL_SECONDS,
-                 with_subagents: bool = False, only_synced: bool = False, sync_memory: bool = True):
+                 with_subagents: bool = False, only_synced: bool = False, sync_memory: bool = True,
+                 memory_all_projects: bool = False):
         if not WATCHDOG_AVAILABLE:
             raise RuntimeError(
                 "watchdog is not installed. Run: pip install watchdog"
@@ -247,6 +252,7 @@ class SessionWatcher:
         self.with_subagents = with_subagents
         self.only_synced = only_synced
         self.sync_memory = sync_memory
+        self.memory_all_projects = memory_all_projects
         self._observer: Optional[Observer] = None
 
     def start(self, blocking: bool = True):
@@ -260,7 +266,8 @@ class SessionWatcher:
             roots.append(g.projects_dir)
 
         handler = _DebounceHandler(self.repo_url, self.debounce_seconds, self.min_interval_seconds,
-                                   self.with_subagents, self.only_synced, self.sync_memory)
+                                   self.with_subagents, self.only_synced, self.sync_memory,
+                                   self.memory_all_projects)
         self._observer = Observer()
         for root in roots:
             self._observer.schedule(handler, str(root), recursive=True)

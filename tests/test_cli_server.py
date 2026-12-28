@@ -74,7 +74,7 @@ def test_pull_never_overwrites_by_default_and_copy(home, tmp_path, server_user):
     assert "LOCAL B" in local.read_text()
     assert (proj / copies[0].stem / "subagents" / "agent-1.jsonl").exists()
     assert (bmem / "MEMORY.md").read_text() == "- rule B"                  # local memory kept
-    assert (bmem / "MEMORY.remote.md").read_text() == "- rule A"           # remote saved aside
+    assert not (bmem / "MEMORY.remote.md").exists()                     # 0.10.1: folder had memory -> nothing brought
     assert not (bmem / "same.remote.md").exists()
 
 

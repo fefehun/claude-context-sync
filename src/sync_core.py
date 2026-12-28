@@ -602,7 +602,7 @@ def sync_memory_up(backend: Backend, project_dir: Optional[Path], project_name: 
     _memory_synced.add(str(project_dir))
     try:
         from .memory_sync import sync
-        r = sync(backend, project_dir=Path(project_dir), up=True, down=False, device=_device(), echo=lambda *_: None)
+        r = sync(backend, project_dir=Path(project_dir), device=_device(), echo=lambda *_: None)
         if r["up"] or r["conflicts"]:
             logger.log_app(f"Memory synced up: {project_name} ({r['up']} file(s), {len(r['conflicts'])} conflict(s))")
         return r["up"]
@@ -614,9 +614,8 @@ def sync_memory_up(backend: Backend, project_dir: Optional[Path], project_name: 
 def sync_memory_down(backend: Backend, project_dir: Optional[Path], project_name: str, echo=print,
                      source_device: str = "", mode: str = "add") -> None:
     """
-    After a pull (0.10.0): bring the memory the session's source device saved for this
-    project. Never overwrites: missing files added, different ones saved as <name>.remote.<ext>,
-    and it says so when the folder already had memory.
+    After a pull (0.10.1): if the project folder has NO memory yet, copy the memory the
+    session's source device saved; if it already has any, bring nothing, touch nothing, say so.
     """
     if not project_dir:
         return

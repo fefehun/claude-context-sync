@@ -835,8 +835,8 @@ def sync_push(session_id, session_opt, repo, output, compress, encrypt, auto, ve
 @click.option('--save-local-first', is_flag=True, default=False,
               help='If the session exists locally: push the local state as a tagged (kept) version first, then overwrite')
 @click.option('--memory', 'memory_mode', type=click.Choice(['add', 'none']), default='add', show_default=True,
-              help="Memory of the session's source device: add = only files missing here (nothing is "
-                   "overwritten; different ones saved as *.remote.*), none = leave this folder's memory alone")
+              help="Memory of the session's source device: add = copy it only if this folder has NO memory yet "
+                   "(an existing memory is never touched), none = never bring memory")
 @click.option('--target-dir', default=None,
               help='Claude config dir to import NEW sessions into when several are configured '
                    '(a session that already exists stays in its dir; default: the first configured dir)')
@@ -1260,79 +1260,83 @@ def crypto_setup():
 @cli.command('memory-check')
 @click.option('--repo', default=None, help='Git repository URL (or use configured default)')
 @click.option('--project', default=None, help='Only this project (name as on the server)')
-def memory_check(repo, project):
-    """Compare every project's Claude memory folder with THIS device's copy on the server / in Git (read only).
+@click.option('--all-projects', is_flag=True, default=False,
+              help='Also projects without a session this machine pushed or pulled')
+def memory_check(repo, project, all_projects):
+    """Compare this machine's Claude memory folders with its copy on the server / in Git (read only).
 
-    One line per project: ok | differs | conflict | local only | server only | ambiguous,
-    with the number of files to upload, to download and in conflict.
+    Only projects with a session this machine pushed or pulled (unless --all-projects).
+    Status: ok | needs upload | conflict | server has more (Pull Memory) | ambiguous.
     """
     from .memory_sync import check
+    from .session_meta import get_device_name
     from .server_client import ServerUnavailable
     try:
-        from .session_meta import get_device_name
-        rows = check(_backend(repo), project=project, device=get_device_name())
+        rows = check(_backend(repo), project=project, device=get_device_name(), only_synced=not all_projects)
     except ServerUnavailable as e:
         click.echo(f"[ERROR] {e}", err=True)
         sys.exit(1)
     except Exception as e:
         click.echo(f"[ERROR] {e}", err=True)
         sys.exit(1)
-    bad = 0
+    upload = 0
     for r in rows:
-        if r["status"] != "ok":
-            bad += 1
+        if r["status"] in ("needs upload", "conflict"):
+            upload += 1
         click.echo(f"Memory: {r['project']} | {r['status']} | ok {r['ok']} | up {r['up']} | down {r['down']} | "
                    f"conflict {r['conflict']} | {', '.join(r['dirs']) or '-'} | other devices: "
                    f"{', '.join(r.get('devices', [])) or '-'}")
-    click.echo(f"\n{len(rows)} project(s), {bad} not in sync" + (" — run: claude-sync memory-sync" if bad else ""))
+    click.echo(f"\n{len(rows)} project(s), {upload} need an upload" + (" — run: claude-sync memory-sync" if upload else ""))
 
 
 @cli.command('memory-sync')
 @click.option('--repo', default=None, help='Git repository URL (or use configured default)')
 @click.option('--project', default=None, help='Only this project (name as on the server)')
 @click.option('--project-dir', default=None, help='Only this local Claude project folder')
-@click.option('--up', 'only_up', is_flag=True, default=False, help='Only upload')
-@click.option('--down', 'only_down', is_flag=True, default=False, help='Only download')
+@click.option('--down', is_flag=True, default=False,
+              help='"Pull Memory": download files of this machine\'s server copy that are MISSING here (never overwrites)')
+@click.option('--all-projects', is_flag=True, default=False,
+              help='Also projects without a session this machine pushed or pulled')
 @click.option('--dry-run', is_flag=True, default=False, help='Only show what would be done')
 @click.option('--auto', is_flag=True, default=False, help='Non-interactive (used by watch): log instead of printing')
-def memory_sync_cmd(repo, project, project_dir, only_up, only_down, dry_run, auto):
-    """Two-way sync of the Claude memory folders, file by file, never overwriting a change.
+def memory_sync_cmd(repo, project, project_dir, down, all_projects, dry_run, auto):
+    """Upload this machine's Claude memory folders (never downloads unless --down).
 
-    Uploads what is new or changed here, downloads what is new or changed on the
-    remote into the existing local project folder (the old local copy is kept in
-    ~/.claude-context-sync/memory-backups). A file changed on both sides is a
-    conflict: the server keeps both versions (conflict copy) and the remote one
-    is saved locally next to yours as <name>.remote.<ext>. Nothing is deleted.
+    Uploads what is new or changed here into this machine's own copy on the
+    server. A file changed on both sides: the server keeps its version and
+    stores this one as a conflict copy; nothing here changes. Only projects with
+    a session this machine pushed or pulled (unless --all-projects).
+
+    --down ("Pull Memory"): downloads only files that are missing here, e.g.
+    after a reinstall; an existing local file is never overwritten.
     """
     from .memory_sync import sync
     from .session_meta import get_device_name
     from .server_client import ServerUnavailable
-    if only_up and only_down:
-        raise click.UsageError("use --up or --down, not both")
     echo = (lambda *_: None) if auto else click.echo
     try:
-        r = sync(_backend(repo), project=project, up=not only_down, down=not only_up, dry_run=dry_run,
-                 device=get_device_name(), echo=echo, project_dir=Path(project_dir) if project_dir else None)
-    except ServerUnavailable as e:
+        r = sync(_backend(repo), project=project, dry_run=dry_run, device=get_device_name(), echo=echo,
+                 project_dir=Path(project_dir) if project_dir else None, only_synced=not all_projects, down=down)
+    except (ServerUnavailable, Exception) as e:
         if auto:
             logger.log_hook("memory-sync", project or project_dir or "", "ERROR", e)
             sys.exit(1)
         click.echo(f"[ERROR] {e}", err=True)
         sys.exit(1)
-    except Exception as e:
-        if auto:
-            logger.log_hook("memory-sync", project or project_dir or "", "ERROR", e)
-            sys.exit(1)
-        click.echo(f"[ERROR] {e}", err=True)
-        sys.exit(1)
-    summary = (f"{'[DRY RUN] would upload' if dry_run else '[OK] uploaded'} {r['up']}, "
-               f"{'download' if dry_run else 'downloaded'} {r['down']} file(s) in {r['projects']} project(s)")
     if auto:
         logger.log_hook("memory-sync", project or project_dir or "all", "OK")
         return
-    click.echo(summary)
+    if down:
+        click.echo(f"{'[DRY RUN] would download' if dry_run else '[OK] downloaded'} {r['down']} missing file(s) "
+                   f"in {r['projects']} project(s)")
+    else:
+        click.echo(f"{'[DRY RUN] would upload' if dry_run else '[OK] uploaded'} {r['up']} file(s) "
+                   f"in {r['projects']} project(s)")
+        if r["server_newer"]:
+            click.echo(f"[--] {len(r['server_newer'])} file(s) are only or newer on the server — not downloaded "
+                       "(Pull Memory / memory-sync --down brings missing ones)")
     if r["conflicts"]:
-        click.echo(f"[!!] {len(r['conflicts'])} conflict(s) — both versions kept:")
+        click.echo(f"[!!] {len(r['conflicts'])} conflict(s) — both versions kept on the server:")
         for c in r["conflicts"]:
             click.echo(f"     {c}")
     for sk in r["skipped"]:
@@ -1351,11 +1355,13 @@ def memory_sync_cmd(repo, project, project_dir, only_up, only_down, dry_run, aut
 @click.option('--only-synced', is_flag=True, default=False,
               help='Push only sessions this machine pushed or pulled before (new sessions stay local until pushed by hand)')
 @click.option('--sync-memory/--no-sync-memory', default=True, show_default=True,
-              help="Upload every project's memory folder 1 min after it changes (conflict-aware)")
+              help="Upload a project's memory folder 1 min after it changes (upload only, conflict-aware)")
+@click.option('--memory-all-projects', is_flag=True, default=False,
+              help='Memory of all projects, not only ones with a session this machine pushed or pulled')
 @click.option('--debounce', default=None, type=float, help='Deprecated: idle time in seconds (overrides --idle-minutes)')
 @click.option('--with-subagents', is_flag=True, default=False, help='Include subagent transcripts in pushes')
 def watch(daemon, stop, status, repo, idle_minutes, min_interval_minutes, debounce, with_subagents, only_synced,
-          sync_memory):
+          sync_memory, memory_all_projects):
     """Watch for session changes and auto-push them.
 
     Monitors ~/.claude/projects/*/*.jsonl for modifications. A changed session
@@ -1440,6 +1446,8 @@ def watch(daemon, stop, status, repo, idle_minutes, min_interval_minutes, deboun
             args += ["--only-synced"]
         if not sync_memory:
             args += ["--no-sync-memory"]
+        if memory_all_projects:
+            args += ["--memory-all-projects"]
         if repo_url:
             args += ["--repo", repo_url]
         proc = _sp.Popen(args, stdout=_sp.DEVNULL, stderr=_sp.DEVNULL,
@@ -1467,7 +1475,7 @@ def watch(daemon, stop, status, repo, idle_minutes, min_interval_minutes, deboun
         watcher = SessionWatcher(repo_url=repo_url, debounce_seconds=idle_seconds,
                                  min_interval_seconds=min_interval_minutes * 60,
                                  with_subagents=with_subagents, only_synced=only_synced,
-                                 sync_memory=sync_memory)
+                                 sync_memory=sync_memory, memory_all_projects=memory_all_projects)
         watcher.start(blocking=True)
     finally:
         clear_pid()

@@ -6,7 +6,7 @@
 
 **Claude Context Sync** is a CLI tool that exports and imports Claude Code sessions between devices. It solves the problem of absolute path differences between machines using a smart path-transformation system.
 
-**Current version: 0.10.0** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
+**Current version: 0.10.1** (fork: [fefehun/claude-context-sync](https://github.com/fefehun/claude-context-sync))
 
 **Features:**
 - Full session transfer: messages, file-history, and todos
@@ -36,7 +36,7 @@
 - **Fast listing of many big sessions** — a per-file cache: unchanged session files are not read at all, and growing (active) sessions only from where the previous listing stopped — a 1.1 GB session is listed in ~5 s the first time and ~0.1 s afterwards, with ~25 MB memory
 - **Same behaviour in Git and server mode** — one implementation for both (server-only by nature: users, sharing, dashboard, retention)
 - **Versions and deletion** — the server keeps the newest N versions per session; delete sessions or single versions from the dashboard, the extension or the CLI (`sync-delete`)
-- **Claude memory sync** — every project's `memory/` folder is saved **per machine** (two machines with the same folder never mix or overwrite each other), checked (`memory-check`) and synced file by file (`memory-sync`, pushes, Auto Sync a minute after a change); a pull brings the memory of the session's machine without overwriting anything
+- **Claude memory backup** — the `memory/` folder of every project with a synced session is saved **per machine** (two machines with the same folder never mix or overwrite each other), checked (`memory-check`) and uploaded (`memory-sync`, pushes, Auto Sync a minute after a change). **Nothing is downloaded automatically**, except into a folder that has no memory yet when you pull a session there; **Pull Memory…** brings missing files back on request
 - **Device and session names** — every push records which device it came from and a readable session name (your `/rename` title, Claude's auto title, or the first prompt); shown in `sync-list`, the pull picker, the VSCode extension and the server dashboard, in both Git and server mode
 
 > **Platform support:** Fully tested on Windows. Linux and macOS binaries available via the VSCode extension (bundled) and GitHub Actions releases.
@@ -478,18 +478,22 @@ VSCode extension: set `claudeContextSync.serverUrl`, `claudeContextSync.serverTo
 
 **Claude memory (0.10.0, per machine):** Claude Code keeps one `memory/` folder per project folder: every session started in that folder shares it. Two machines can have a folder with the same name but different memories (e.g. two different agents working in `/home/code/workspaces/demo` on two machines), so the server stores the memory **per project and per machine** (`<project>/.devices/<device>/`; Git: `_memory/<project>/.devices/<device>/`). The device name is `claudeContextSync.deviceName` / `claude-sync config --device-id` / the hostname — give every machine its own name.
 
-- **Sync (`memory-sync`, pushes, Auto Sync):** only THIS machine's copy — a backup of this machine's memory and its restore after a reinstall. It never brings another machine's memory. Per file, three ways (local, this machine's server copy, the version last synced in `~/.claude-context-sync/memory-state.json`): new or changed here → uploaded; changed on the server copy only (e.g. restored) → downloaded, the old local file saved to `~/.claude-context-sync/memory-backups/`; deleted here → left alone (not downloaded again); changed on both sides → both versions kept (server: `<name>.conflict-<device>-<time>.<ext>`, here: `<name>.remote.<ext>`). The server keeps every overwritten version in `.history/`. Nothing is deleted.
-- **Pull of a session:** brings the memory that the **session's machine** saved for that project. Nothing is overwritten: files missing here are added, different ones are saved next to yours as `<name>.remote.<ext>`, and if the folder already had memory (another session's) the pull says so. `--memory none` leaves the folder's memory alone; the extension asks first when the target folder already has memory.
-- **Old (shared) memory:** what 0.9.0 and older clients uploaded stays untouched on the server as the project's shared memory; 0.10.0 does not read or write it. To save every machine's memory intact, install 0.10.0 on each machine and run **Sync Memory Folders** (or `claude-sync memory-sync`) once there.
+- **Only projects with a synced session:** memory of a project is handled only if this machine pushed or pulled at least one of its sessions (`memoryOnlySynced`, default on; CLI `--all-projects`).
+- **Upload only (`memory-sync`, pushes, Auto Sync):** this machine's memory goes into this machine's own copy on the server; **nothing is ever downloaded by them**. Per file: new or changed here → uploaded; deleted here → left alone; changed on the server copy too → the server keeps its version and stores this one as `<name>.conflict-<device>-<time>.<ext>` (nothing here changes). The server keeps every overwritten version in `.history/`. Nothing is deleted.
+- **Pull of a session:** if the target project folder has **no memory yet**, the memory that the session's machine saved is copied there. If it already has any memory file (e.g. another session's), **nothing is brought and nothing is touched**, and the pull says so. `--memory none` never brings memory.
+- **Pull Memory… (`memory-sync --down`):** only on request, e.g. after a reinstall: shows which files of this machine's saved memory are missing here and, after confirmation, downloads only those. An existing local file is never overwritten.
+- **Old (shared) memory:** what 0.9.0 and older clients uploaded stays untouched on the server as the project's shared memory; 0.10.x does not read or write it. To save every machine's memory intact, install 0.10.1 on each machine and run **Sync Memory Folders** (or `claude-sync memory-sync`) once there.
 
 ```bash
-claude-sync memory-check                  # this machine, per project: ok / differs / conflict / local only / ... + other devices
-claude-sync memory-sync --dry-run         # what would be uploaded / downloaded
-claude-sync memory-sync                   # this machine's memory, both ways (--up / --down / --project NAME / --project-dir DIR)
-claude-sync sync-pull <id> --memory none  # pull without touching the folder's memory
+claude-sync memory-check                  # this machine: ok / needs upload / conflict / server has more / ambiguous + other devices
+claude-sync memory-sync --dry-run         # what would be uploaded
+claude-sync memory-sync                   # upload (--project NAME / --project-dir DIR / --all-projects)
+claude-sync memory-sync --down --dry-run  # Pull Memory: which missing files would come down
+claude-sync memory-sync --down            # Pull Memory: download only missing files
+claude-sync sync-pull <id> --memory none  # pull without bringing memory
 ```
 
-`watch` (Auto Sync) uploads every project's memory about a minute after it changes (`--no-sync-memory` turns it off), for all projects, also ones whose sessions are not synced. A project name that belongs to several local folders is skipped (`ambiguous`). VS Code: **Check Memory Folders** / **Sync Memory Folders** in the Local Sessions `…` menu; setting `autoSyncMemory` (default on).
+`watch` (Auto Sync) uploads a project's memory about a minute after it changes (`--no-sync-memory` turns it off; `--memory-all-projects` for every project). A project name that belongs to several local folders is skipped (`ambiguous`). VS Code: **Check Memory Folders**, **Sync Memory Folders (upload)** and **Pull Memory…** in the Local Sessions `…` menu; settings `autoSyncMemory` and `memoryOnlySynced` (both default on).
 
 ### Handing a session over between machines
 
@@ -799,7 +803,7 @@ claude-sync sync-pull [SESSION_ID_PREFIX] [--bundle-file FILE | --tag TEXT | --l
 | `--auto` | Non-interactive mode — no prompts, errors logged to `hook.log` |
 | `--verbose` | Write detailed steps to `~/.claude-context-sync/logs/app.log` |
 
-"Saved before overwrite" versions never count as a session's latest version, so other machines keep pulling the real latest work. After a pull this machine remembers which version its copy corresponds to: an untouched pulled session is not pushed again, and its next push is recorded as "based on" that version. After the pull the memory of the session's machine is added to the project folder (see **Claude memory**: nothing is overwritten; `--memory none` skips it). A local backup copy of every pulled bundle is kept in `~/.claude-context-sync/backups/`.
+"Saved before overwrite" versions never count as a session's latest version, so other machines keep pulling the real latest work. After a pull this machine remembers which version its copy corresponds to: an untouched pulled session is not pushed again, and its next push is recorded as "based on" that version. After the pull the memory of the session's machine is copied into the project folder only if that folder has no memory yet (see **Claude memory**; `--memory none` skips it). A local backup copy of every pulled bundle is kept in `~/.claude-context-sync/backups/`.
 
 **Without session ID — interactive grouped picker:**
 
@@ -1245,6 +1249,11 @@ The passphrase entered does not match the one used to encrypt the bundle. Make s
 - [x] VSCode extension: restarts watcher daemon on activation when `autoSync` was ON
 - [x] Docker support for the central server (Dockerfile + docker-compose.yml)
 - [x] Admin web dashboard at `/admin/` with session management and sharing overview
+
+### v0.10.1 (fork, CLI + extension)
+- [x] Memory sync only uploads (memory-sync, pushes, Auto Sync never download); only projects with a session this machine pushed or pulled (`memoryOnlySynced`, default on)
+- [x] Session pull: memory comes only into a folder without memory; otherwise nothing is brought or touched, and it says so (no `.remote` files, no question)
+- [x] **Pull Memory…** (`memory-sync --down`): explicit, preview + confirmation, only missing files
 
 ### v0.10.0 (fork, server + CLI + extension)
 - [x] Memory per machine: the server / Git repo keeps every machine's memory of a project separately (`.devices/<device>/`); sync works on this machine's copy only, so two machines with the same folder never mix or overwrite each other (the cause of mixed memories, e.g. two agents in one folder on two machines)

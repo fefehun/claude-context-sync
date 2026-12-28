@@ -438,13 +438,13 @@ test('memory check output is parsed and summarised', () => {
   assert.strictEqual(rows.length, 3);
   assert.deepStrictEqual(rows[1], { project: 'react-ws', status: 'differs', ok: 700, up: 147, down: 2, conflict: 1, dirs: '/c/x', devices: [] });
   const s = memorySummary(rows);
-  assert.strictEqual(s.notInSync, 2);
-  assert.strictEqual(s.up, 147); assert.strictEqual(s.down, 2); assert.strictEqual(s.conflict, 1);  // server-only not counted
-  assert.ok(s.text.startsWith('2 of 3 project memories of this machine not in sync'));
+  assert.strictEqual(s.notInSync, 1);                         // only uploads count (the sync never downloads)
+  assert.strictEqual(s.up, 147); assert.strictEqual(s.down, 6); assert.strictEqual(s.conflict, 1);
+  assert.ok(s.text.startsWith('1 of 3 project memories of this machine need an upload'));
   const withDev = parseMemoryCheck('Memory: demo | ok | ok 3 | up 0 | down 0 | conflict 0 | /c/d | other devices: win, linux');
   assert.deepStrictEqual(withDev[0].devices, ['win', 'linux']);
   assert.strictEqual(withDev[0].dirs, '/c/d');
-  assert.strictEqual(memorySummary([rows[0]]).text, 'all 1 project memories are in sync');
+  assert.strictEqual(memorySummary([rows[0]]).text, 'all 1 project memories of this machine are saved');
 });
 
 test('Auto Sync uploads memory by default; the setting turns it off', () => {
@@ -456,19 +456,12 @@ test('Auto Sync uploads memory by default; the setting turns it off', () => {
   const pkg = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'package.json'), 'utf8'));
   assert.strictEqual(pkg.contributes.configuration.properties['claudeContextSync.autoSyncMemory'].default, true);
   const cmds = pkg.contributes.commands.map((c: any) => c.command);
-  assert.ok(cmds.includes('claudeContextSync.memoryCheck') && cmds.includes('claudeContextSync.memorySync'));
-});
-
-test('pull: memory already in the target folder is detected (asks instead of overwriting)', () => {
-  const fs = require('fs'); const os = require('os'); const path = require('path');
-  const { memoryFilesIn } = require('../commands/pullCommand');
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ccs-mem-'));
-  const cfg = path.join(root, '.claude');
-  settings['claudeDirs'] = [cfg];
-  assert.strictEqual(memoryFilesIn('/home/u/demo'), 0);
-  const m = path.join(cfg, 'projects', '-home-u-demo', 'memory');
-  fs.mkdirSync(m, { recursive: true });
-  fs.writeFileSync(path.join(m, 'MEMORY.md'), 'x'); fs.writeFileSync(path.join(m, '.hidden'), 'x');
-  assert.strictEqual(memoryFilesIn('/home/u/demo'), 1);
-  delete settings['claudeDirs'];
+  assert.ok(cmds.includes('claudeContextSync.memoryCheck') && cmds.includes('claudeContextSync.memorySync') &&
+            cmds.includes('claudeContextSync.memoryPull'));
+  assert.strictEqual(pkg.contributes.configuration.properties['claudeContextSync.memoryOnlySynced'].default, true);
+  delete settings['memoryOnlySynced'];
+  assert.ok(!getWatchArgs().includes('--memory-all-projects'));
+  settings['memoryOnlySynced'] = false;
+  assert.ok(getWatchArgs().includes('--memory-all-projects'));
+  delete settings['memoryOnlySynced'];
 });

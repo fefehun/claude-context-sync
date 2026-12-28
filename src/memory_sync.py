@@ -6,9 +6,12 @@ folder share it). The server (or the Git repo) stores it per project name AND
 per device (0.10.0): every machine syncs only its own copy
 (<project>/.devices/<device>/), so two machines that use a folder with the same
 name never mix or overwrite each other's memory. Another machine's memory comes
-only with a pull of one of its sessions (bring_session_memory): missing files
-are added, nothing is overwritten.
+only with a pull of one of its sessions into a folder that has no memory yet
+(bring_session_memory).
 
+Sync only UPLOADS (0.10.1): nothing is ever downloaded automatically, except a
+session pull into a folder that has no memory yet (bring_session_memory).
+"Pull Memory" (sync(down=True)) downloads explicitly, only files missing here.
 Every file is compared three ways: the local copy (L), the remote copy (R) and
 the version this machine last synced (B, kept in memory-state.json):
 
@@ -149,7 +152,7 @@ def plan_project(local: Dict[str, str], remote_hashes: Dict[str, str], base: Dic
     """{file: ok|up|down|conflict} for one project (local content, remote hashes, last synced hashes)."""
     plan = {}
     for name in sorted(set(local) | set(remote_hashes)):
-        if name.startswith(".") or ".remote." in name or name.endswith(".remote"):
+        if name.startswith(".") or ".remote." in name or name.endswith(".remote") or ".conflict-" in name:
             continue
         L = sha(local[name]) if name in local else None
         R = remote_hashes.get(name)
@@ -184,39 +187,56 @@ def _remote_projects(backend, device: str) -> Tuple[Dict[str, Dict[str, str]], D
     return own, others
 
 
-def check(backend, project: Optional[str] = None, device: str = "") -> List[dict]:
-    """One row per project: name, status, counts, local folders, other devices (this device's memory only)."""
+def synced_project_dirs(backend) -> set:
+    """Local Claude project folders that hold a session this machine pushed or pulled (sync record)."""
+    from .sync_core import load_state as load_sync_state, _target_key
+    sids = load_sync_state().get(_target_key(backend), {}).keys()
+    out = set()
+    from .claude_dirs import all_projects_dirs
+    for _g, d in all_projects_dirs():
+        if any((d / f"{sid}.jsonl").exists() for sid in sids):
+            out.add(str(d))
+    return out
+
+
+def _selected(backend, only_synced: bool, project_dir: Optional[Path]) -> Dict[str, List[Path]]:
+    locals_ = local_projects(backend.memory_key)
+    if project_dir is not None:
+        pd = Path(project_dir)
+        locals_ = {n: [pd] for n, ds in locals_.items() if any(Path(d) == pd for d in ds)}
+    if only_synced:
+        keep = synced_project_dirs(backend)
+        locals_ = {n: ds for n, ds in locals_.items() if any(str(d) in keep for d in ds)}
+    return locals_
+
+
+def check(backend, project: Optional[str] = None, device: str = "", only_synced: bool = True) -> List[dict]:
+    """
+    One row per local project (this machine's memory vs. this machine's copy on the server):
+    status ok | needs upload | conflict | server has more | ambiguous; other devices for information.
+    """
     state = load_state().get(_key(backend, device), {})
     remote, others = _remote_projects(backend, device)
-    locals_ = local_projects(backend.memory_key)
+    locals_ = _selected(backend, only_synced, None)
     rows = []
-    for name in sorted(set(remote) | set(locals_)):
+    for name in sorted(locals_):
         if project and name != project:
             continue
-        dirs = locals_.get(name, [])
+        dirs = locals_[name]
         row = {"project": name, "dirs": [str(d) for d in dirs], "up": 0, "down": 0, "conflict": 0, "ok": 0,
                "deleted": 0, "devices": others.get(name, [])}
         if len(dirs) > 1:
             row["status"] = "ambiguous"
             rows.append(row)
             continue
-        local = read_local_memory(dirs[0]) if dirs else {}
+        local = read_local_memory(dirs[0])
         if not local and name not in remote:
-            if row["devices"] and not dirs:
-                row["status"] = "other devices only"
-                rows.append(row)
-            continue                                   # no memory of this device
+            continue                                   # no memory at all
         plan = plan_project(local, remote.get(name, {}), state.get(name, {}))
-        if not dirs:
-            row.update(status="server only (no local folder)", down=len(plan))
-            rows.append(row)
-            continue
         for action in plan.values():
             row[action] += 1
-        row["status"] = ("conflict" if row["conflict"] else "differs" if row["up"] or row["down"]
-                         else "ok")
-        if name not in remote and local:
-            row["status"] = "local only"
+        row["status"] = ("conflict" if row["conflict"] else "needs upload" if row["up"]
+                         else "server has more" if row["down"] else "ok")
         rows.append(row)
     return rows
 
@@ -225,55 +245,67 @@ def _key(backend, device: str = "") -> str:
     return f"{backend.mode}:{backend.describe()}#{namespace_of(device)}"
 
 
-def sync(backend, project: Optional[str] = None, up: bool = True, down: bool = True,
-         dry_run: bool = False, device: str = "", echo=print, project_dir: Optional[Path] = None) -> dict:
+def sync(backend, project: Optional[str] = None, dry_run: bool = False, device: str = "", echo=print,
+         project_dir: Optional[Path] = None, only_synced: bool = True, down: bool = False) -> dict:
     """
-    Two-way sync of every project (or one: by name, or by local folder).
-    Returns {"up": n, "down": n, "conflicts": [..], "skipped": [..], "projects": n}.
+    UPLOAD this machine's memory (default) — never downloads. Per file: new or
+    changed here -> uploaded; changed on both sides -> the server keeps its
+    version and stores this one as a conflict copy (nothing local changes).
+    down=True ("Pull Memory", explicit only): download the files of this
+    machine's server copy that are MISSING here; an existing local file is
+    never touched. Returns {"up", "down", "conflicts", "skipped", "projects", "server_newer"}.
     """
     all_state = load_state()
     state = all_state.setdefault(_key(backend, device), {})
     remote, _others = _remote_projects(backend, device)
     ns = namespace_of(device)
-    locals_ = local_projects(backend.memory_key)
-    if project_dir is not None:
-        pd = Path(project_dir)
-        names = [n for n, ds in locals_.items() if any(Path(d) == pd for d in ds)]
-        locals_ = {n: [pd] for n in names}
-        remote = {n: remote.get(n, {}) for n in names}
-    totals = {"up": 0, "down": 0, "conflicts": [], "skipped": [], "projects": 0}
-    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
-    for name in sorted(set(remote) | set(locals_)):
+    locals_ = _selected(backend, only_synced, project_dir)
+    totals = {"up": 0, "down": 0, "conflicts": [], "skipped": [], "projects": 0, "server_newer": []}
+    for name in sorted(locals_):
         if project and name != project:
             continue
-        dirs = locals_.get(name, [])
+        dirs = locals_[name]
         if len(dirs) > 1:
             totals["skipped"].append(f"{name}: several local folders ({', '.join(map(str, dirs))})")
             continue
-        if not dirs:
-            continue                                   # server only: nowhere to put it
         pdir = dirs[0]
         local = read_local_memory(pdir)
         rhash = remote.get(name, {})
         base = state.setdefault(name, {})
         plan = plan_project(local, rhash, base)
-        todo = {f: a for f, a in plan.items() if a not in ("ok", "deleted")}
         for f, a in plan.items():
             if a == "ok":
                 base[f] = rhash[f]
+        if down:
+            todo = {f: "down" for f in rhash if f not in local and plan.get(f) == "down"}
+        else:
+            todo = {f: a for f, a in plan.items() if a in ("up", "conflict")}
+            totals["server_newer"] += [f"{name}/{f}" for f, a in plan.items() if a == "down"]
         if not todo:
             continue
         totals["projects"] += 1
-        send = {f: local[f] for f, a in todo.items() if up and a in ("up", "conflict")}
-        fetch = [f for f, a in todo.items() if down and a in ("down", "conflict")]
         for f, a in sorted(todo.items()):
             echo(f"  {'WOULD ' if dry_run else ''}{a.upper():8} {name}/{f}")
         if dry_run:
-            totals["up"] += len(send)
-            totals["down"] += len(fetch)
-            totals["conflicts"] += [f"{name}/{f}" for f, a in todo.items() if a == "conflict"]
+            if down:
+                totals["down"] += len(todo)
+            else:
+                totals["up"] += len(todo)
+                totals["conflicts"] += [f"{name}/{f}" for f, a in todo.items() if a == "conflict"]
             continue
-        # up, in requests below the server's size limit
+        if down:
+            content = backend.get_memory(name, device=ns)
+            mem = pdir / "memory"
+            mem.mkdir(parents=True, exist_ok=True)
+            for f in sorted(todo):
+                target = mem / f
+                if f not in content or target.exists():        # never overwrite (appeared meanwhile)
+                    continue
+                target.write_text(content[f], encoding="utf-8")
+                base[f] = sha(content[f])
+                totals["down"] += 1
+            continue
+        send = {f: local[f] for f in todo}
         batch, size = {}, 0
         for f, text in list(send.items()) + [(None, None)]:
             n = len(text.encode("utf-8")) if text is not None else 0
@@ -294,28 +326,6 @@ def sync(backend, project: Optional[str] = None, up: bool = True, down: bool = T
                     break
             batch[f] = text
             size += n
-        # down
-        if fetch:
-            content = backend.get_memory(name, device=ns)
-            mem = pdir / "memory"
-            mem.mkdir(parents=True, exist_ok=True)
-            for f in fetch:
-                if f not in content:
-                    continue
-                text = content[f]
-                if todo[f] == "conflict":
-                    (mem / remote_name(f)).write_text(text, encoding="utf-8")
-                    if f"{name}/{f}" not in " ".join(totals["conflicts"]):
-                        totals["conflicts"].append(f"{name}/{f} (remote version: {remote_name(f)})")
-                    continue
-                target = mem / f
-                if target.exists():
-                    bdir = BACKUP_DIR / name / ts
-                    bdir.mkdir(parents=True, exist_ok=True)
-                    (bdir / f).write_text(target.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
-                target.write_text(text, encoding="utf-8")
-                base[f] = sha(text)
-                totals["down"] += 1
     if not dry_run:
         save_state(all_state)
     return totals
@@ -324,38 +334,33 @@ def sync(backend, project: Optional[str] = None, up: bool = True, down: bool = T
 def bring_session_memory(backend, project_dir: Path, project_name: str, source_device: str,
                          mode: str = "add", echo=print) -> dict:
     """
-    After a pull: bring the memory the session's SOURCE device saved for this project
-    into the local project folder. Never overwrites: missing files are added, a file
-    that differs is saved next to the local one as <name>.remote.<ext>.
-    mode "none": nothing. Returns {"added", "same", "remote_copies", "had_local"}.
+    After a session pull: if the local project folder has NO memory yet, copy the
+    memory the session's SOURCE device saved for this project. If it already has
+    any memory file, nothing is brought and nothing is touched (it says so).
+    mode "none": nothing. Returns {"added", "had_local", "skipped_existing"}.
     """
-    out = {"added": 0, "same": 0, "remote_copies": [], "had_local": 0}
+    out = {"added": 0, "had_local": 0, "skipped_existing": False}
     if mode == "none" or not project_dir or not project_name:
+        return out
+    local = read_local_memory(project_dir)
+    mem = Path(project_dir) / "memory"
+    existing = [f for f in mem.iterdir() if not f.name.startswith(".")] if mem.is_dir() else []
+    out["had_local"] = len(existing)
+    if existing:
+        out["skipped_existing"] = True
+        echo(f"[!!] Memory: this folder already has {len(existing)} memory file(s) — the session's memory "
+             f"(from {source_device or '?'}) was NOT brought and nothing was changed")
         return out
     key = backend.memory_key(project_name)
     files = backend.get_memory(key, device=namespace_of(source_device)) if source_device else {}
-    mem = Path(project_dir) / "memory"
-    local = read_local_memory(project_dir)
-    out["had_local"] = len(local)
     if not files:
         return out
     mem.mkdir(parents=True, exist_ok=True)
     for name, text in sorted(files.items()):
         if "/" in name or "\\" in name or name.startswith("."):
             continue
-        if name not in local:
-            (mem / name).write_text(text, encoding="utf-8")
-            out["added"] += 1
-        elif local[name] == text:
-            out["same"] += 1
-        else:
-            alt = remote_name(name)
-            (mem / alt).write_text(text, encoding="utf-8")
-            out["remote_copies"].append(alt)
-    if out["had_local"]:
-        echo(f"[!!] Memory: this folder already had {out['had_local']} memory file(s) — none was overwritten; "
-             f"from {source_device}: {out['added']} added, {out['same']} identical, "
-             f"{len(out['remote_copies'])} different (saved as *.remote.*)")
-    elif out["added"]:
-        echo(f"[OK] Memory: {out['added']} file(s) from {source_device}")
+        (mem / name).write_text(text, encoding="utf-8")
+        out["added"] += 1
+    echo(f"[OK] Memory: {out['added']} file(s) from {source_device} (the folder had no memory yet)")
+    _ = local
     return out
